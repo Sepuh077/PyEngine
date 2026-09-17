@@ -43,7 +43,7 @@ jobs:
         uses: pypa/cibuildwheel@v2.23.2
         env:
           # Build CPython 3.8 through 3.12 (match your declared support)
-          CIBW_BUILD: "cp38-* cp39-* cp310-* cp311-* cp312-*"
+          CIBW_BUILD: "cp310-* cp311-* cp312-*"
           # Skip PyPy and musllinux for now (add later if you need them)
           CIBW_SKIP: "pp* *-musllinux*"
           # Useful for debugging build issues

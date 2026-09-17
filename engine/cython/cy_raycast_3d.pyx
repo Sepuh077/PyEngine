@@ -38,7 +38,11 @@ def ray_aabb_intersection_fast(
     cdef int i
 
     for i in range(3):
-        inv_d = 1.0 / (direction[i] + 1e-6)
+        if fabs(direction[i]) < 1e-12:
+            if origin[i] < min_pt[i] or origin[i] > max_pt[i]:
+                return None
+            continue
+        inv_d = 1.0 / direction[i]
         t0 = (min_pt[i] - origin[i]) * inv_d
         t1 = (max_pt[i] - origin[i]) * inv_d
         if inv_d < 0.0:
@@ -47,7 +51,7 @@ def ray_aabb_intersection_fast(
             t_min = t0
         if t1 < t_max:
             t_max = t1
-        if t_max <= t_min:
+        if t_max < t_min:
             return None
 
     return (t_min, t_max)

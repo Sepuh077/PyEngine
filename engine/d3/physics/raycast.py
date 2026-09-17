@@ -114,7 +114,24 @@ def ray_sphere_intersection(ray: Ray, center: np.ndarray, radius: float) -> Opti
     h = np.sqrt(h)
     return -b - h, -b + h
 
+def _inflate_aabb(min_pt, max_pt, pad: float = 1e-4):
+    """Give zero-thickness slabs (floors made from planes) a tiny thickness.
+
+    A plane AABB has min.y == max.y, so the usual t_max <= t_min reject
+    treats a real hit as a miss.
+    """
+    amin = np.array(min_pt, dtype=np.float64, copy=True).reshape(3)
+    amax = np.array(max_pt, dtype=np.float64, copy=True).reshape(3)
+    for i in range(3):
+        if float(amax[i] - amin[i]) < pad:
+            mid = 0.5 * (float(amin[i]) + float(amax[i]))
+            amin[i] = mid - 0.5 * pad
+            amax[i] = mid + 0.5 * pad
+    return amin, amax
+
+
 def ray_aabb_intersection(ray: Ray, min_pt: np.ndarray, max_pt: np.ndarray) -> Optional[Tuple[float, float]]:
+    min_pt, max_pt = _inflate_aabb(min_pt, max_pt)
     if _USE_CYTHON:
         return _cy_ray_aabb(
             np.ascontiguousarray(ray.origin, dtype=np.float64),
@@ -122,23 +139,28 @@ def ray_aabb_intersection(ray: Ray, min_pt: np.ndarray, max_pt: np.ndarray) -> O
             np.ascontiguousarray(min_pt, dtype=np.float64),
             np.ascontiguousarray(max_pt, dtype=np.float64),
         )
+
     t_min = 0.0
     t_max = float('inf')
-    
+
     for i in range(3):
-        inv_d = 1.0 / (ray.direction[i] + 1e-6)
-        t0 = (min_pt[i] - ray.origin[i]) * inv_d
-        t1 = (max_pt[i] - ray.origin[i]) * inv_d
-        
+        direction = float(ray.direction[i])
+        origin = float(ray.origin[i])
+        if abs(direction) < 1e-12:
+            if origin < float(min_pt[i]) or origin > float(max_pt[i]):
+                return None
+            continue
+        inv_d = 1.0 / direction
+        t0 = (float(min_pt[i]) - origin) * inv_d
+        t1 = (float(max_pt[i]) - origin) * inv_d
         if inv_d < 0.0:
             t0, t1 = t1, t0
-            
         t_min = max(t0, t_min)
         t_max = min(t1, t_max)
-        
-        if t_max <= t_min:
+        # Equal t is a hit on a plane; only a crossed interval is a miss.
+        if t_max < t_min:
             return None
-            
+
     return t_min, t_max
 
 def ray_triangle_intersection(ray: Ray, v0: np.ndarray, v1: np.ndarray, v2: np.ndarray) -> Optional[Tuple[float, float, float]]:
@@ -200,7 +222,8 @@ def raycast_sphere(ray: Ray, collider: Collider3D) -> Optional[RaycastHit]:
 
 def raycast_obb(ray: Ray, collider: Collider3D) -> Optional[RaycastHit]:
     center, axes, extents = collider.get_world_obb()
-    
+    extents = np.maximum(np.asarray(extents, dtype=np.float64).reshape(3), 1e-4)
+
     # Transform ray to OBB local space
     diff = ray.origin - center
     
@@ -249,9 +272,15 @@ def raycast_cylinder(ray: Ray, collider: Collider3D) -> Optional[RaycastHit]:
     # Approximating cylinder raycast is complex.
     # Simplified: transform to local cylinder space (aligned with Y), raycast infinite cylinder + caps
     
-    center, radius, half_height = collider.get_world_cylinder()
-    # Cylinder doesn't store rotation directly in get_world_cylinder, need OBB axes for orientation
-    _, axes, _ = collider.get_world_obb() # Assuming cylinder aligned with OBB Y-axis
+    cyl = collider.get_world_cylinder()
+    if cyl is None:
+        return None
+    center, radius, half_height = cyl
+    obb = collider.get_world_obb()
+    if obb is None:
+        axes = np.eye(3, dtype=np.float64)
+    else:
+        _, axes, _ = obb
     
     # Transform to local space
     diff = ray.origin - center
@@ -553,11 +582,17 @@ def raycast_all(origin: np.ndarray, direction: np.ndarray, objects: List[any], m
     hits = []
     
     for obj in objects:
-        if not hasattr(obj, 'collider'): continue
-        
-        hit = raycast(ray, obj.collider)
-        if hit and hit.distance <= max_distance:
-            hits.append(hit)
+        cols = []
+        if hasattr(obj, "get_components"):
+            cols = list(obj.get_components(Collider3D))
+        elif hasattr(obj, "collider") and obj.collider is not None:
+            cols = [obj.collider]
+        elif isinstance(obj, Collider3D):
+            cols = [obj]
+        for col in cols:
+            hit = raycast(ray, col)
+            if hit and hit.distance <= max_distance:
+                hits.append(hit)
             
     hits.sort(key=lambda h: h.distance)
     return hits

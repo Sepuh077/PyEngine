@@ -17,6 +17,8 @@ except ImportError:  # editor optional
 
 from engine.gameobject import GameObject
 from engine.component import Script, InspectorField
+from engine.editor.console import ConsoleWidget
+from engine.editor.project_browser import FileIconView
 
 
 class FilesPanelMixin:

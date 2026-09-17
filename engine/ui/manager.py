@@ -109,6 +109,10 @@ class UIManager:
         for element in sorted_elements:
             if not self._layer_visibility.get(element.layer, True):
                 continue
+            parent = element.game_object.transform.parent if element.game_object else None
+            parent_ui = parent.game_object.get_component(UIElement) if parent and parent.game_object else None
+            if parent_ui is not None:
+                continue
             element.draw(surface)
     
     def handle_event(self, event: UIEvent) -> bool:

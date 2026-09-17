@@ -414,6 +414,33 @@ def polygon_vs_circle_manifold(poly_collider, circle_collider) -> Optional[Colli
     return _make_manifold(best_axis, min_overlap, contact)
 
 
+def polygon_vs_capsule_manifold(poly_collider, cap_collider) -> Optional[CollisionManifold2D]:
+    """Approximate the capsule as a circle at the closest point on its segment."""
+    cap = getattr(cap_collider, "capsule", None)
+    if cap is None:
+        return None
+    center, radius, half_height, direction = cap
+    axis = np.array([1.0, 0.0], dtype=np.float64) if int(direction) == 0 else np.array(
+        [0.0, 1.0], dtype=np.float64
+    )
+    p0 = np.asarray(center, dtype=np.float64).reshape(2) - axis * float(half_height)
+    p1 = np.asarray(center, dtype=np.float64).reshape(2) + axis * float(half_height)
+    verts = getattr(poly_collider, "world_points", None)
+    if verts is None or len(verts) < 3:
+        return None
+    poly_c = np.mean(np.asarray(verts, dtype=np.float64), axis=0)
+    ab = p1 - p0
+    denom = float(np.dot(ab, ab))
+    t = 0.0 if denom < 1e-12 else float(np.dot(poly_c - p0, ab) / denom)
+    t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+    cc = p0 + t * ab
+
+    class _CircleProxy:
+        circle = (cc, float(radius))
+
+    return polygon_vs_circle_manifold(poly_collider, _CircleProxy())
+
+
 def polygon_vs_obb_manifold(poly_collider, obb_collider) -> Optional[CollisionManifold2D]:
     from engine.d2.physics.geometry import polygon_axes as _poly_axes, project_polygon_onto_axis
     from engine.d2.physics.collision_bool import _obb_corners, _obb_axes
@@ -546,6 +573,15 @@ def get_collision_manifold_2d(a, b) -> Optional[CollisionManifold2D]:
         return polygon_vs_obb_manifold(a, b)
     if ta == ColliderType2D.BOX and tb == ColliderType2D.POLYGON:
         m = polygon_vs_obb_manifold(b, a)
+        if m:
+            m.normal = -m.normal
+        return m
+
+    # Polygon vs Capsule
+    if ta == ColliderType2D.POLYGON and tb == ColliderType2D.CAPSULE:
+        return polygon_vs_capsule_manifold(a, b)
+    if ta == ColliderType2D.CAPSULE and tb == ColliderType2D.POLYGON:
+        m = polygon_vs_capsule_manifold(b, a)
         if m:
             m.normal = -m.normal
         return m

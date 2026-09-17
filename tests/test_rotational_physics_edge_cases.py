@@ -40,6 +40,8 @@ from engine.d3.physics.collision_manifold import (
     sphere_vs_obb_manifold,
     _obb_support_feature_centroid,
     _obb_face_center_along_normal,
+    _obb_contact_point,
+    _obb_multi_contact_points,
 )
 from engine.d3.physics.response import (
     FACE_ALIGN_THRESHOLD,
@@ -48,9 +50,11 @@ from engine.d3.physics.response import (
     RESTITUTION_THRESHOLD,
     UNSTABLE_SUPPORT_OFFSET,
     apply_body_state,
+    apply_split_positional_correction,
     body_state_from_rigidbody,
     estimate_contact_point,
     resolve_contact_3d,
+    select_manifold_support,
     stabilize_contact_point,
 )
 from engine.d3.physics.rigidbody import Rigidbody3D
@@ -1150,6 +1154,8 @@ class TestPhysicsConstants:
     def test_face_thresholds_ordered(self):
         assert 0.0 < FACE_ALIGN_THRESHOLD < FACE_REST_ALIGN <= 1.0
         assert UNSTABLE_SUPPORT_OFFSET > 0.0
+        from engine.d3.physics.response import LEDGE_CLUSTER_OFFSET
+        assert LEDGE_CLUSTER_OFFSET > UNSTABLE_SUPPORT_OFFSET
         assert RESTITUTION_THRESHOLD > 0.0
         assert MAX_ANGULAR_SPEED > 1.0
 
@@ -1163,6 +1169,118 @@ class TestPhysicsConstants:
             obj, np.array([1.0, 1.0, 0.0]) / math.sqrt(2)
         )
         assert align_diag < align_y
+
+
+# =========================================================================
+# Ledge / stair hang-off (cube must tip, not hover on one corner)
+# =========================================================================
+
+
+class TestLedgeAndStairSettle:
+    def test_partial_overlap_contact_is_off_com(self):
+        """Only the overlapping corner of a hanging cube is a real contact."""
+        # Unit cube at x=0.45 (occupies -0.05..0.95). Ledge occupies x<=0.
+        Ca = np.array([0.45, 0.5, 0.0], dtype=np.float64)
+        Cb = np.array([-2.0, -0.5, 0.0], dtype=np.float64)
+        R = np.eye(3, dtype=np.float64)
+        Ea = np.array([0.5, 0.5, 0.5], dtype=np.float64)
+        Eb = np.array([2.0, 0.5, 2.0], dtype=np.float64)
+        n = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        cp = _obb_contact_point(Ca, R, Ea, Cb, R, Eb, n, 0.02)
+        # Must sit near the overlapping (-X) side, not under the COM.
+        assert cp[0] < 0.15, f"Expected off-COM contact, got {cp}"
+        r_t = abs(float(cp[0] - Ca[0]))
+        assert r_t > UNSTABLE_SUPPORT_OFFSET
+        multi = _obb_multi_contact_points(Ca, R, Ea, Cb, R, Eb, n, 0.02)
+        assert len(multi) >= 1
+        acc = sum(np.asarray(p, dtype=np.float64).reshape(3) for p, _d in multi) / len(multi)
+        assert acc[0] < 0.2, f"Overlap cluster should be on the ledge, got {acc}"
+        from engine.d3.physics.collision_manifold import _obb_partial_support
+        assert _obb_partial_support(Ca, R, Ea, Cb, R, Eb, n)
+
+    def test_select_support_rejects_off_com_cluster(self):
+        """A face-aligned but off-COM clip must not take the multi-point rest path."""
+        com = np.array([0.45, 0.5, 0.0])
+        n = np.array([0.0, 1.0, 0.0])
+        pts = [
+            (np.array([-0.05, 0.0, -0.5]), 0.01),
+            (np.array([-0.05, 0.0, 0.5]), 0.01),
+        ]
+        multi, cp, off = select_manifold_support(
+            None, pts, com, n, face_align_a=1.0, face_align_b=0.0,
+            partial_support=True,
+        )
+        assert multi is None
+        assert off > UNSTABLE_SUPPORT_OFFSET
+        assert cp[0] < com[0]
+
+    def test_split_correction_rotates_off_center_contact(self):
+        cube = make_box(position=(0.4, 0.5, 0.0), gravity=False)
+        q_before = cube.transform._local_quaternion
+        w_before = (q_before._w, q_before._x, q_before._y, q_before._z)
+        apply_split_positional_correction(
+            cube.transform,
+            np.array([-0.05, 0.0, 0.0], dtype=np.float64),
+            np.array([0.0, 1.0, 0.0], dtype=np.float64),
+            0.08,
+            allow_rotation=True,
+        )
+        q_after = cube.transform._local_quaternion
+        changed = (
+            abs(q_after._w - w_before[0]) > 1e-5
+            or abs(q_after._x - w_before[1]) > 1e-5
+            or abs(q_after._y - w_before[2]) > 1e-5
+            or abs(q_after._z - w_before[3]) > 1e-5
+        )
+        assert changed, "Off-COM depenetration should rotate the body"
+
+    def test_cube_hanging_off_ledge_does_not_hover(self):
+        """Thrown-crate-on-stair: one corner on a step must tip or fall, not levitate."""
+        window = HeadlessWindow()
+        # Step: top at y=0.23, occupies |x|<=0.35 (matches example_character stairs).
+        stair = make_box(
+            position=(0.0, 0.12, 0.0), static=True, friction=0.5,
+            scale=(0.7, 0.22, 2.2),
+        )
+        # Crate half-extent 0.35. COM at x=0.50 → only a sliver overlaps the step.
+        crate = make_box(
+            position=(0.50, 0.60, 0.0), gravity=True, friction=0.4, bounce=0.0,
+            size=0.7, angular_drag=0.08,
+        )
+        floor = make_box(
+            position=(0.0, -0.5, 0.0), static=True, friction=0.6, scale=(20, 1, 20),
+        )
+        window.objects = [crate, stair, floor]
+        step(window, steps=240)
+        y = float(crate.transform.position.y)
+        x = float(crate.transform.position.x)
+        R = np.asarray(crate.transform.rotation_matrix, dtype=np.float64)
+        upright = abs(abs(float(R[1, 1])) - 1.0) < 0.12
+        # Hovering = still sitting almost flat at step-top + half-height, COM off the step.
+        hovered = upright and abs(y - 0.58) < 0.16 and abs(x - 0.50) < 0.28
+        assert not hovered, (
+            f"Crate hovered on stair corner: pos=({x:.3f},{y:.3f}) "
+            f"rot={crate.transform.rotation}"
+        )
+
+    def test_cube_fully_on_stair_still_rests(self):
+        """A crate whose COM is over the step should stay put, not get flung."""
+        window = HeadlessWindow()
+        stair = make_box(
+            position=(0.0, 0.12, 0.0), static=True, friction=0.65,
+            scale=(1.4, 0.22, 2.2),
+        )
+        crate = make_box(
+            position=(0.0, 0.60, 0.0), gravity=True, friction=0.6, bounce=0.0,
+            size=0.7, angular_drag=0.25,
+        )
+        window.objects = [crate, stair]
+        step(window, steps=200)
+        rb = crate.get_component(Rigidbody3D)
+        assert crate.transform.position.y == pytest.approx(0.58, abs=0.12)
+        assert abs(float(crate.transform.position.x)) < 0.25
+        assert rb.velocity.magnitude < 0.35
+        assert rb.angular_velocity.magnitude < 0.8
 
 
 if __name__ == "__main__":

@@ -113,6 +113,26 @@ def __getattr__(name):
     if name == "Rigidbody":
         from engine.d3.physics.rigidbody import Rigidbody3D
         return Rigidbody3D
+    if name == "CharacterController3D":
+        from engine.d3.physics.character import CharacterController3D
+        return CharacterController3D
+    if name == "create_character":
+        from engine.d3.physics.character import create_character
+        return create_character
+    if name == "create_crate":
+        from engine.d3.physics.character import create_crate
+        return create_crate
+    if name == "Interactable":
+        from engine.d3.interactable import Interactable
+        return Interactable
+    if name == "Health":
+        from engine.d3.health import Health
+        return Health
+    if name in ("Weapon", "Shooter", "Projectile", "FireMode", "FireResult",
+                "hitscan", "apply_hit", "apply_explosion", "apply_spread",
+                "create_shooter", "create_target", "spawn_projectile"):
+        from engine.d3 import weapon as _w
+        return getattr(_w, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -135,6 +155,23 @@ __all__ = [
     'serializable',
     'Transform',
     'Rigidbody3D',
+    'CharacterController3D',
+    'create_character',
+    'create_crate',
+    'Interactable',
+    'Health',
+    'Weapon',
+    'Shooter',
+    'Projectile',
+    'FireMode',
+    'FireResult',
+    'hitscan',
+    'apply_hit',
+    'apply_explosion',
+    'apply_spread',
+    'create_shooter',
+    'create_target',
+    'spawn_projectile',
     'Object3D',
     'create_cube',
     'create_sphere',

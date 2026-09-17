@@ -233,7 +233,10 @@ def sphere_vs_mesh_bool(sph: Collider3D, mesh: Collider3D) -> bool:
     if mesh.mesh_data is None:
         return False
     vertices, faces, model_mat = mesh.mesh_data
-    cs_world, rs_world = sph.get_world_sphere()
+    sphere = sph.get_world_sphere()
+    if sphere is None:
+        return False
+    cs_world, rs_world = sphere
     
     try:
         inv_model = np.linalg.inv(model_mat)

@@ -203,7 +203,14 @@ class Transform(Component):
         """Set the parent transform."""
         if self._parent is value:
             return
-        
+        if value is self:
+            raise ValueError("Transform cannot be its own parent")
+        ancestor = value
+        while ancestor is not None:
+            if ancestor is self:
+                raise ValueError("Cannot create a parent cycle")
+            ancestor = ancestor._parent
+
         # Remove from old parent
         if self._parent is not None:
             self._parent._children.remove(self)
@@ -617,32 +624,32 @@ class Transform(Component):
     @property
     def forward(self) -> np.ndarray:
         """Get forward vector (world space, assuming -Z is forward)."""
-        return -self.rotation_matrix[2, :]
+        return -self.rotation_matrix[:, 2]
 
     @property
     def backward(self) -> np.ndarray:
         """Get backward vector (world space, +Z)."""
-        return self.rotation_matrix[2, :]
+        return self.rotation_matrix[:, 2]
 
     @property
     def right(self) -> np.ndarray:
         """Get right vector (world space, +X)."""
-        return self.rotation_matrix[0, :]
+        return self.rotation_matrix[:, 0]
 
     @property
     def left(self) -> np.ndarray:
         """Get left vector (world space, -X)."""
-        return -self.rotation_matrix[0, :]
+        return -self.rotation_matrix[:, 0]
 
     @property
     def up(self) -> np.ndarray:
         """Get up vector (world space, +Y)."""
-        return self.rotation_matrix[1, :]
+        return self.rotation_matrix[:, 1]
 
     @property
     def down(self) -> np.ndarray:
         """Get down vector (world space, -Y)."""
-        return -self.rotation_matrix[1, :]
+        return -self.rotation_matrix[:, 1]
 
     def look_at(self, target: 'Vector3Like', world_up: 'Vector3Like' = (0, 1, 0)):
         """Look at a target position.

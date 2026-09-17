@@ -344,7 +344,8 @@ class Window2D(WindowBase):
             go.transform.position = position
 
         self.objects.append(go)
-        go._scene = self
+        if getattr(go, "_scene", None) is None:
+            go._scene = getattr(self, "_current_scene", None)
         return go
 
     def remove_object(self, obj: GameObject):
@@ -1289,6 +1290,8 @@ class Window2D(WindowBase):
     # =====================================================================
 
     def _process_collisions(self):
+        from engine.physics.world import get_physics_world
+        get_physics_world(self).begin_step()
         from engine.d2.physics import (
             Collider2D, CollisionMode, CollisionRelation,
         )

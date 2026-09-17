@@ -55,6 +55,14 @@ class Camera2D(Component):
         self._screen_width = 800
         self._screen_height = 600
 
+    def on_attach(self):
+        scene = self.scene
+        cams = getattr(scene, "_cameras", None) if scene is not None else None
+        if cams is not None and self not in cams:
+            cams.append(self)
+            if getattr(scene, "_main_camera", None) is None:
+                scene._main_camera = self
+
     @property
     def is_main(self) -> bool:
         return self._is_main

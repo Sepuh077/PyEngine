@@ -17,12 +17,23 @@ except ImportError:  # editor optional
 
 from engine.gameobject import GameObject
 from engine.component import Script, InspectorField
+from engine.editor.scene import EditorScene, EditorScene2D
 
 
 class SceneIoMixin:
+    def _scenes_dir(self) -> Path:
+        """Prefer CLI ``scenes/``; fall back to legacy ``Scenes/``."""
+        canonical = self.project_root / "scenes"
+        legacy = self.project_root / "Scenes"
+        if canonical.exists():
+            return canonical
+        if legacy.exists():
+            return legacy
+        return canonical
+
     def _init_scene_file(self) -> None:
-        """Initialize the Scenes folder and main scene file."""
-        scenes_dir = self.project_root / "Scenes"
+        """Initialize the scenes folder and main scene file."""
+        scenes_dir = self._scenes_dir()
         main_scene_path = scenes_dir / "main.scene"
         
         # Create Scenes directory if it doesn't exist
@@ -187,7 +198,7 @@ class SceneIoMixin:
 
     def _save_scene_as(self) -> None:
         """Save the current scene to a new file."""
-        scenes_dir = self.project_root / "Scenes"
+        scenes_dir = self._scenes_dir()
         file_path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self,
             "Save Scene",
@@ -226,7 +237,7 @@ class SceneIoMixin:
 
     def _open_scene_dialog(self) -> None:
         """Open a dialog to select a scene to load."""
-        scenes_dir = self.project_root / "Scenes"
+        scenes_dir = self._scenes_dir()
         file_path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
             "Open Scene",

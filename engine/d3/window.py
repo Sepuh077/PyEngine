@@ -118,15 +118,18 @@ class Window3D(WindowBase):
                  resizable: bool = False,
                  project_root: Union[str, Path] = ".",
                  auto_load_scriptable_assets: bool = True,
-                 vsync: bool = True,
+                 vsync: bool = False,
                  background_color: ColorType = (0.1, 0.1, 0.15),
                  use_pygame_window: bool = True,
                  use_pygame_events: bool = True):
         # WindowBase handles: pygame, moderngl context, overlay shader,
         # 2D HUD surface, timing, input, drawing helpers, main loop.
         # It also calls self._init_gpu() at the end.
-        super().__init__(width, height, title, resizable, project_root, auto_load_scriptable_assets, background_color,
-                         use_pygame_window, use_pygame_events)
+        super().__init__(
+            width, height, title, resizable, project_root,
+            auto_load_scriptable_assets, background_color,
+            use_pygame_window, use_pygame_events, vsync=vsync,
+        )
 
         # -- 3D-specific state (shaders compiled in _init_gpu via super) ------
 
@@ -493,9 +496,10 @@ class Window3D(WindowBase):
             apply_body_state,
             estimate_contact_point,
             stabilize_contact_point,
+            apply_split_positional_correction,
+            select_manifold_support,
             _as_np3,
             _face_align_from_rotation,
-            MAX_MANIFOLD_POINTS,
         )
         from engine.types import Vector3
 
@@ -585,33 +589,6 @@ class Window3D(WindowBase):
         if col_b is None:
             col_b = b.get_component(Collider3D)
 
-        if not velocity_only:
-            # --- Positional separation: update only the colliders we already have ---
-            if push > 0.0:
-                if a_static:
-                    b.transform._local_position -= normal * push
-                    b.transform._mark_dirty()
-                    if col_b is not None:
-                        col_b._transform_dirty = True
-                        col_b.update_bounds()
-                elif b_static:
-                    a.transform._local_position += normal * push
-                    a.transform._mark_dirty()
-                    if col_a is not None:
-                        col_a._transform_dirty = True
-                        col_a.update_bounds()
-                else:
-                    a.transform._local_position += normal * (push * 0.5)
-                    b.transform._local_position -= normal * (push * 0.5)
-                    a.transform._mark_dirty()
-                    b.transform._mark_dirty()
-                    if col_a is not None:
-                        col_a._transform_dirty = True
-                        col_a.update_bounds()
-                    if col_b is not None:
-                        col_b._transform_dirty = True
-                        col_b.update_bounds()
-
         bounciness_a = getattr(col_a, 'bounciness', 0.0) if col_a else 0.0
         bounciness_b = getattr(col_b, 'bounciness', 0.0) if col_b else 0.0
         bm_a = getattr(col_a, 'bounce_combine', PhysicsMaterialCombine.AVERAGE) if col_a else PhysicsMaterialCombine.AVERAGE
@@ -627,7 +604,7 @@ class Window3D(WindowBase):
         static_fric = PhysicsMaterialCombine.combine(sf_a, sf_b, fc_a, fc_b)
         dynamic_fric = PhysicsMaterialCombine.combine(df_a, df_b, fc_a, fc_b)
 
-        # --- Contact normal ---
+        # --- Contact normal + support (face rest vs hanging-off tip) ---
         n_arr = _as_np3(normal)
         n_len = float(np.linalg.norm(n_arr))
         if n_len > 1e-12:
@@ -635,37 +612,58 @@ class Window3D(WindowBase):
         face_align_a = 0.0 if a_static else _face_align_from_rotation(a, n_arr)
         face_align_b = 0.0 if b_static else _face_align_from_rotation(b, n_arr)
 
-        # --- Contact points (true multi-point sequential impulses) ---
-        # Use multi-point only for well-aligned *face* contacts. Edge/vertex
-        # contacts keep the single smart point + tip heuristics so stacked
-        # faces stay stable without freezing tipped boxes.
-        from engine.d3.physics.response import FACE_REST_ALIGN
-        contact_list = getattr(manifold, 'contact_points', None)
-        multi_pts = None
-        # Multi-point sequential impulses are most valuable for *floor-like*
-        # resting faces (share load across corners, no rock).  Vertical wall
-        # face hits stay on the single-point path — full geometric arms at
-        # four corners inject residual spin under one-pass / high closing
-        # speed.  Mildly tilted boxes also stay single-point so tip heuristics
-        # still work.
-        n_arr = _as_np3(normal)
-        n_len = float(np.linalg.norm(n_arr))
-        if n_len > 1e-12:
-            n_arr = n_arr / n_len
-        face_like = max(face_align_a, face_align_b) >= FACE_REST_ALIGN
-        floor_like = abs(float(n_arr[1])) > 0.7
-        if face_like and floor_like and contact_list and len(contact_list) > 1:
-            ordered = sorted(
-                contact_list,
-                key=lambda item: -float(item[1]),
+        com_dyn = a.transform.position if not a_static else b.transform.position
+        partial = bool(getattr(manifold, 'partial_support', False))
+        multi_pts, cp, _cluster_off = select_manifold_support(
+            getattr(manifold, 'contact_point', None),
+            getattr(manifold, 'contact_points', None),
+            com_dyn,
+            n_arr,
+            face_align_a,
+            face_align_b,
+            partial_support=partial,
+        )
+        if cp is None:
+            cp = estimate_contact_point(
+                a.transform.position, b.transform.position, normal, depth
             )
-            pts = []
-            for cp_pt, cp_d in ordered[:MAX_MANIFOLD_POINTS]:
-                if float(cp_d) < -1e-4:
-                    continue
-                pts.append(np.asarray(cp_pt, dtype=np.float64).reshape(3))
-            if len(pts) > 1:
-                multi_pts = np.ascontiguousarray(pts, dtype=np.float64)
+
+        if not velocity_only:
+            # Positional separation uses the same support point as the impulse
+            # so a corner on a stair rotates the body instead of hoisting COM.
+            # Rotation is only allowed for a real partial support (hanging).
+            if push > 0.0:
+                if a_static:
+                    apply_split_positional_correction(
+                        b.transform, cp if cp is not None else b.transform.position,
+                        -n_arr, push, allow_rotation=partial,
+                    )
+                    if col_b is not None:
+                        col_b._transform_dirty = True
+                        col_b.update_bounds()
+                elif b_static:
+                    apply_split_positional_correction(
+                        a.transform, cp if cp is not None else a.transform.position,
+                        n_arr, push, allow_rotation=partial,
+                    )
+                    if col_a is not None:
+                        col_a._transform_dirty = True
+                        col_a.update_bounds()
+                else:
+                    apply_split_positional_correction(
+                        a.transform, cp if cp is not None else a.transform.position,
+                        n_arr, push * 0.5, allow_rotation=partial,
+                    )
+                    apply_split_positional_correction(
+                        b.transform, cp if cp is not None else b.transform.position,
+                        -n_arr, push * 0.5, allow_rotation=partial,
+                    )
+                    if col_a is not None:
+                        col_a._transform_dirty = True
+                        col_a.update_bounds()
+                    if col_b is not None:
+                        col_b._transform_dirty = True
+                        col_b.update_bounds()
 
         pos_a, vel_a, omega_a, inv_mass_a, i_inv_a = body_state_from_rigidbody(
             rb_a, a, a_static
@@ -688,20 +686,6 @@ class Window3D(WindowBase):
                 face_align_b=face_align_b,
             )
         else:
-            cp = getattr(manifold, 'contact_point', None)
-            if cp is None and contact_list:
-                # Prefer centroid of multi-point list for edge fallback
-                if len(contact_list) > 1:
-                    acc = np.zeros(3, dtype=np.float64)
-                    for cp_pt, _d in contact_list:
-                        acc += np.asarray(cp_pt, dtype=np.float64).reshape(3)
-                    cp = acc / float(len(contact_list))
-                else:
-                    cp = contact_list[0][0]
-            if cp is None:
-                cp = estimate_contact_point(
-                    a.transform.position, b.transform.position, normal, depth
-                )
             cp = stabilize_contact_point(
                 a.transform.position, b.transform.position, cp, normal, depth,
                 face_align_a=face_align_a, face_align_b=face_align_b,
@@ -799,6 +783,8 @@ class Window3D(WindowBase):
     SOLVER_ITERATIONS: int = 4
 
     def _process_collisions(self):
+        from engine.physics.world import get_physics_world
+        get_physics_world(self).begin_step()
         from engine.d3.physics import Collider3D, CollisionMode, CollisionRelation
         from engine.d3.physics.rigidbody import Rigidbody3D
         from engine.d3.physics.collision import get_collision_manifold, objects_collide
@@ -2127,6 +2113,7 @@ class Window3D(WindowBase):
 
         # Clear 2D overlay surface for new frame (draws happen in on_draw)
         self._2d_surface.fill((0, 0, 0, 0))
+        self._2d_dirty = False
 
         # Determine which cameras to render
         cameras_to_render = self._get_cameras_to_render()

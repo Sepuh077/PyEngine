@@ -13,7 +13,7 @@ PyEngine is a beginner-friendly **2D/3D game engine for Python**, inspired by [A
 </tr>
 </table>
 
-**Status:** Alpha (`0.1.0`) · **License:** [MIT](LICENSE) · **Python:** 3.8–3.12
+**Status:** Alpha (`0.1.0`) · **License:** [MIT](LICENSE) · **Python:** 3.10–3.12
 
 ```bash
 pip install -e ".[dev]"   # from a clone
@@ -32,6 +32,7 @@ python -m pytest tests/ -q
 | **2D & 3D** | Parallel stacks (`engine.d2` / `engine.d3`): sprites, cameras, physics, scenes |
 | **Scripts** | Unity-like lifecycle: `awake` / `start` / `fixed_update` / `update` / `late_update` (empty hooks are **not** called) |
 | **Physics** | Colliders, rigidbodies, friction/bounce materials, continuous collision, raycasts, collider groups |
+| **Shooter** | Hitscan + projectile weapons, health/damage, magazines, recoil, splash, first-person `Shooter` |
 | **Animation** | Keyframes, clips, Animator state machine (parameters & transitions) |
 | **Particles** | Pooled emitters, shapes (sphere/cone/box), lifetime curves, bursts |
 | **UI** | Labels, buttons, checkboxes, sliders, progress bars, panels (`scene.canvas`) |
@@ -44,7 +45,7 @@ python -m pytest tests/ -q
 
 ## Requirements
 
-- **Python 3.8–3.12** (3.13+ not supported yet — pygame/packaging gaps)
+- **Python 3.10–3.12** (3.13+ not supported yet — pygame/packaging gaps)
 - A working **OpenGL** driver (for games and window tests)
 - Optional: C compiler for Cython acceleration when installing from source
 
@@ -245,6 +246,8 @@ Runnable demos in `examples/`:
 |--------|--------|
 | `example_basic.py` | Load mesh, camera, particles |
 | `example_game.py` / `example_fps_camera.py` | Gameplay-style input |
+| `example_character.py` | First-person walk, crouch, push, pick up |
+| `example_shooter.py` | Hitscan / shotgun / rockets, health, recoil |
 | `example_collision.py` / `example_collision_groups.py` | Physics & groups |
 | `example_shadows.py` / `example_materials.py` / `example_shaders.py` | Lighting & materials |
 | `example_multi_camera.py` | Minimap / multi-view |
@@ -282,6 +285,29 @@ ball.add_component(Rigidbody3D(use_gravity=True))
 ```
 
 Use `ColliderGroup` + `CollisionRelation` for ignore/trigger/solid filtering (`examples/example_collision_groups.py`).
+
+### First-person shooter
+
+```python
+from engine.d3 import Scene3D
+from engine.d3.weapon import Shooter, create_shooter, create_target
+from engine.input import MouseButtons
+
+class Range(Scene3D):
+    def setup(self):
+        super().setup()
+        self.player = self.add_object(create_shooter(position=(0, 1.2, 0)))
+        self.shooter = self.player.get_component(Shooter)
+        self.add_object(create_target(position=(0, 1, -8), health=50))
+
+    def on_update(self):
+        if self.window.is_mouse_button_pressed(MouseButtons.LEFT):
+            self.shooter.fire(held=True)
+        else:
+            self.shooter.release()
+```
+
+`create_shooter` is a first-person body plus `Health`, rifle / shotgun / rocket presets, and `Shooter` (fire, reload, switch). `hitscan()` and `apply_hit()` are public if you want a custom gun. See `examples/example_shooter.py`.
 
 ### Multi-camera
 

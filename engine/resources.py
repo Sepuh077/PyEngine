@@ -60,6 +60,20 @@ class Resources:
     
     # Mapping of types to their file extensions
     _type_extensions: Dict[type, str] = {}
+
+    @classmethod
+    def _safe_assets_path(cls, assets_path: Path, path) -> Optional[Path]:
+        """Resolve *path* under *assets_path*; reject traversal / absolute escapes."""
+        assets = Path(assets_path).resolve()
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = assets / candidate
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(assets)
+        except (ValueError, OSError):
+            return None
+        return resolved
     
     @classmethod
     def _get_type_extension(cls, resource_type: type) -> str:
@@ -174,11 +188,15 @@ class Resources:
         extension = cls._get_type_extension(resource_type)
         
         # Build full path
-        resource_path = assets_path / path
+        resource_path = cls._safe_assets_path(assets_path, path)
+        if resource_path is None:
+            return None
         
         # Add extension if not already present
         if extension and not str(resource_path).endswith(extension):
             resource_path = Path(str(resource_path) + extension)
+            if cls._safe_assets_path(assets_path, resource_path) is None:
+                return None
         
         # Check if file exists
         if not resource_path.exists():
@@ -262,45 +280,37 @@ class Resources:
         """
         str_path = str(file_path)
         
-        # GameObject / Prefab
-        try:
-            from engine.gameobject import GameObject
-            if resource_type == GameObject or (isinstance(resource_type, type) and issubclass(resource_type, GameObject)):
-                return GameObject.load(str_path, **kwargs)
-        except ImportError:
-            pass
-        
-        # ScriptableObject - need to check actual type after loading
-        try:
-            from engine.scriptable_object import ScriptableObject
-            if isinstance(resource_type, type) and issubclass(resource_type, ScriptableObject):
-                # Load using the base ScriptableObject.load which resolves the actual type
-                resource = ScriptableObject.load(str_path)
-                if resource is None:
-                    return None
-                # Check if the loaded resource is of the requested type (or a subclass)
-                if not isinstance(resource, resource_type):
-                    return None
-                return resource
-        except ImportError:
-            pass
-        
-        # Material
-        try:
-            from engine.graphics.material import Material
-            if isinstance(resource_type, type) and issubclass(resource_type, Material):
-                return Material.load(str_path)
-        except ImportError:
-            pass
-        
-        # Scene3D
-        try:
-            from engine.d3.scene import Scene3D
-            if resource_type == Scene3D:
-                return Scene3D.load(str_path)
-        except ImportError:
-            pass
-        
+        from engine.gameobject import GameObject
+        if resource_type == GameObject or (
+            isinstance(resource_type, type) and issubclass(resource_type, GameObject)
+        ):
+            return GameObject.load(str_path, **kwargs)
+
+        from engine.scriptable_object import ScriptableObject
+        if isinstance(resource_type, type) and issubclass(resource_type, ScriptableObject):
+            resource = ScriptableObject.load(str_path)
+            if resource is None:
+                return None
+            if not isinstance(resource, resource_type):
+                return None
+            return resource
+
+        from engine.graphics.material import Material
+        if isinstance(resource_type, type) and issubclass(resource_type, Material):
+            return Material.load(str_path)
+
+        from engine.d3.scene import Scene3D
+        if resource_type == Scene3D or (
+            isinstance(resource_type, type) and issubclass(resource_type, Scene3D)
+        ):
+            return Scene3D.load(str_path)
+
+        from engine.d2.scene2d import Scene2D
+        if resource_type == Scene2D or (
+            isinstance(resource_type, type) and issubclass(resource_type, Scene2D)
+        ):
+            return Scene2D.load(str_path)
+
         return None
     
     @classmethod
@@ -316,12 +326,16 @@ class Resources:
             True if the resource file exists
         """
         assets_path = cls.get_assets_path()
-        resource_path = assets_path / path
+        resource_path = cls._safe_assets_path(assets_path, path)
+        if resource_path is None:
+            return False
         
         if resource_type is not None:
             extension = cls._get_type_extension(resource_type)
             if extension and not str(resource_path).endswith(extension):
                 resource_path = Path(str(resource_path) + extension)
+                if cls._safe_assets_path(assets_path, resource_path) is None:
+                    return False
         
         return resource_path.exists()
     

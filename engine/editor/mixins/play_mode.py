@@ -17,6 +17,7 @@ except ImportError:  # editor optional
 
 from engine.gameobject import GameObject
 from engine.component import Script, InspectorField
+from engine.editor.scene import EditorScene, EditorScene2D
 
 
 class PlayModeMixin:

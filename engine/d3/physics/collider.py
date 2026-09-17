@@ -61,6 +61,11 @@ class Collider3D(Component):
         PhysicsMaterialCombine, default=PhysicsMaterialCombine.AVERAGE,
         tooltip="How to combine bounciness when two colliders meet (Average, Min, Max, Multiply)",
     )
+    contact_slow = InspectorField(
+        float, default=1.0, min_value=0.0, max_value=1.0,
+        step=0.05, decimals=2,
+        tooltip="Speed scale applied to a CharacterController while touching this collider (1 = none)",
+    )
 
     def __init__(self):
         super().__init__()
@@ -82,6 +87,7 @@ class Collider3D(Component):
         self.bounciness: float = 0.0
         self.static_friction: float = 0.6
         self.dynamic_friction: float = 0.4
+        self.contact_slow: float = 1.0
         self.friction_combine: PhysicsMaterialCombine = PhysicsMaterialCombine.AVERAGE
         self.bounce_combine: PhysicsMaterialCombine = PhysicsMaterialCombine.AVERAGE
 
@@ -146,6 +152,7 @@ class Collider3D(Component):
         self._transform_dirty = False
         self._aabb64 = None
         self._sphere64 = None
+        self._c64 = None
         return R, absR, extents, aabb_dims, collider_center
 
     def update_bounds(self):
@@ -288,6 +295,7 @@ class BoxCollider3D(Collider3D):
             self._transform_dirty = False
             self._aabb64 = None
             self._sphere64 = None
+            self._c64 = None
             return
 
         shared = self._compute_shared()
@@ -334,6 +342,7 @@ class SphereCollider3D(Collider3D):
             self._transform_dirty = False
             self._aabb64 = None
             self._sphere64 = None
+            self._c64 = None
             return
 
         shared = self._compute_shared()
@@ -384,6 +393,7 @@ class CapsuleCollider3D(Collider3D):
             self._transform_dirty = False
             self._aabb64 = None
             self._sphere64 = None
+            self._c64 = None
             return
 
         shared = self._compute_shared()

@@ -51,6 +51,14 @@ class Rigidbody3D(Component):
         float, default=0.35, min_value=0.0, max_value=10.0, step=0.05, decimals=2,
         tooltip="Seconds at rest before sleeping",
     )
+    freeze_rotation = InspectorField(
+        bool, default=False,
+        tooltip="If true, collision and integration never apply angular velocity (characters)",
+    )
+    never_sleep = InspectorField(
+        bool, default=False,
+        tooltip="If true, the body never falls asleep (player characters)",
+    )
 
     def __init__(self, use_gravity: bool = True, is_kinematic: bool = False, is_static: bool = False, drag: float = 0.0):
         super().__init__()
@@ -72,6 +80,8 @@ class Rigidbody3D(Component):
         self.sleep_time = 0.35
         self._sleep_timer = 0.0
         self._is_sleeping = False
+        self.freeze_rotation = False
+        self.never_sleep = False
 
     @property
     def is_sleeping(self) -> bool:
@@ -84,7 +94,7 @@ class Rigidbody3D(Component):
 
     def sleep(self) -> None:
         """Force the body to sleep (zeros residual velocity)."""
-        if self.is_static or self.is_kinematic:
+        if self.is_static or self.is_kinematic or self.never_sleep:
             return
         self._is_sleeping = True
         self._sleep_timer = 0.0
@@ -95,7 +105,7 @@ class Rigidbody3D(Component):
         # Resting under gravity: sleep is decided *after* collision resolution
         # (apply_body_state). Evaluating here runs *after* gravity has already
         # kicked vy, so the timer never reaches sleep_time on the ground.
-        if self.is_static or self.is_kinematic or self.use_gravity:
+        if self.is_static or self.is_kinematic or self.use_gravity or self.never_sleep:
             return
         lin = self._velocity.magnitude if hasattr(self._velocity, 'magnitude') else float(
             np.linalg.norm([self._velocity.x, self._velocity.y, self._velocity.z])
@@ -207,6 +217,10 @@ class Rigidbody3D(Component):
             return
         if self.is_static or self.is_kinematic:
             return
+        if self.never_sleep and self._is_sleeping:
+            self.wake()
+        if self.freeze_rotation:
+            self._angular_velocity = Vector3.zero()
         # In-place velocity writes (rb.velocity[i] = x) bypass the setter and
         # do not call wake(). Treat non-zero linear speed as a wake request.
         if self._is_sleeping:
@@ -253,7 +267,9 @@ class Rigidbody3D(Component):
             if has_go and (move_x != 0.0 or move_y != 0.0 or move_z != 0.0):
                 self.game_object.transform.move(move_x, move_y, move_z)
 
-            if need_angular and has_go:
+            if self.freeze_rotation:
+                self._angular_velocity = Vector3.zero()
+            elif need_angular and has_go:
                 self.game_object.transform.set_rotation_quaternion(
                     Quaternion(nqw, nqx, nqy, nqz)
                 )
@@ -285,6 +301,11 @@ class Rigidbody3D(Component):
             # Apply velocity to position
             movement = self._velocity * delta_time
             self.game_object.transform.move(movement.x, movement.y, movement.z)
+
+        if self.freeze_rotation:
+            self._angular_velocity = Vector3.zero()
+            self._update_sleep(delta_time)
+            return
 
         # --- Angular drag ---
         if self.angular_drag > 0.0:
@@ -489,7 +510,7 @@ def batch_integrate_rigidbodies(rigidbodies, game_objects, delta_time: float):
         # Wake bodies that received in-place velocity mutations while sleeping
         if rb._is_sleeping and not rb.is_static and not rb.is_kinematic:
             v = rb._velocity
-            if (v._x * v._x + v._y * v._y + v._z * v._z) > 1e-10:
+            if getattr(rb, "never_sleep", False) or (v._x * v._x + v._y * v._y + v._z * v._z) > 1e-10:
                 rb.wake()
 
         # When the window runs fixed-step physics, frame-phase updates skip RBs
@@ -540,7 +561,9 @@ def batch_integrate_rigidbodies(rigidbodies, game_objects, delta_time: float):
             if mx != 0.0 or my != 0.0 or mz != 0.0:
                 go.transform.move(mx, my, mz)
 
-            if need_ang[i]:
+            if getattr(rb, "freeze_rotation", False):
+                rb._angular_velocity = Vector3.zero()
+            elif need_ang[i]:
                 go.transform.set_rotation_quaternion(
                     Quaternion(float(nqw[i]), float(nqx[i]), float(nqy[i]), float(nqz[i]))
                 )

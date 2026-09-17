@@ -3,6 +3,7 @@ Scene3D - A 3D scene that extends the shared Scene base.
 """
 from typing import Dict, List, Optional, Tuple, Union, TYPE_CHECKING, Callable
 import json
+import uuid
 import pygame
 
 from engine.scene import Scene, SceneManager  # noqa: F401 – re-export SceneManager
@@ -236,10 +237,14 @@ class Scene3D(Scene):
                         break
                 if self._main_camera is None and self._cameras:
                     self._main_camera = self._cameras[0]
-            # Remove the game object if it only contains the camera
             if camera.game_object:
                 go = camera.game_object
-                if len(go.components) == 1:  # Only the camera
+                extras = [
+                    c for c in go.components
+                    if not isinstance(c, (Camera3D, Transform))
+                    and type(c).__name__ != "AudioListener"
+                ]
+                if not extras:
                     self.remove_object(go)
 
     @property
@@ -546,35 +551,28 @@ class Scene3D(Scene):
     def _from_scene_dict(cls, data: dict) -> "Scene3D":
         scene = cls()
         scene.clear_objects()
-        camera_data = data.get("camera", {})
-        if camera_data:
-            scene.camera.position = camera_data.get("position", scene.camera.position)
-            scene.camera.target = camera_data.get("target", scene.camera.target)
-            scene.camera.fov = camera_data.get("fov", scene.camera.fov)
-            scene.camera.near = camera_data.get("near", scene.camera.near)
-            scene.camera.far = camera_data.get("far", scene.camera.far)
 
-        # First pass: Create all game objects and build registry
         go_registry: Dict[str, GameObject] = {}
+        loaded: List[GameObject] = []
         for obj_data in data.get("objects", []):
             obj = GameObject._from_prefab_dict(obj_data)
-            obj._scene = scene  # Set scene reference so components can find it
-            scene.objects.append(obj)
-            scene._objects_set.add(obj)
+            if obj._id in go_registry:
+                obj._id = str(uuid.uuid4())
             go_registry[obj._id] = obj
+            loaded.append(obj)
 
-        # Second pass: Resolve component references in all objects
-        for obj in scene.objects:
+        for obj in loaded:
             cls._resolve_component_references(obj, go_registry)
 
-        # Third pass: Fix ParticleSystem containers that were attached to the
-        # wrong scene during on_attach() (on_attach runs inside _from_prefab_dict
-        # before _scene is set, so the container may point to the old/current scene)
+        for obj in loaded:
+            scene.add_object(obj)
+
+        GameObject._relink_transform_hierarchy(loaded)
+
         from .particle import ParticleSystem
         for obj in scene.objects:
             for comp in obj.components:
                 if isinstance(comp, ParticleSystem) and comp._container is not scene:
-                    # Remove any particles that were built in the wrong container
                     old_container = comp._container
                     for p in comp._particles:
                         if (old_container is not None
@@ -584,16 +582,19 @@ class Scene3D(Scene):
                     comp._particles = []
                     comp._container = scene
 
-        for obj in scene.objects:
-            for cam in obj.get_components(Camera3D):
-                if cam not in scene._cameras:
-                    scene._cameras.append(cam)
-                    if scene._main_camera is None:
-                        scene._main_camera = cam
+        camera_data = data.get("camera", {})
+        if camera_data and scene._main_camera is not None:
+            cam = scene._main_camera
+            if "position" in camera_data:
+                cam.position = camera_data["position"]
+            if "target" in camera_data:
+                cam.target = camera_data["target"]
+            cam.fov = camera_data.get("fov", cam.fov)
+            cam.near = camera_data.get("near", cam.near)
+            cam.far = camera_data.get("far", cam.far)
 
         light_data = data.get("light", {})
         if light_data:
-            # Handle legacy light data by creating a new GameObject
             light_obj = GameObject("Legacy Light")
             light = DirectionalLight3D()
             light.direction = light_data.get("direction", light.direction)
@@ -601,18 +602,7 @@ class Scene3D(Scene):
             light.intensity = light_data.get("intensity", light.intensity)
             light.ambient = light_data.get("ambient", light.ambient)
             light_obj.add_component(light)
-            scene.objects.append(light_obj)
-            scene._objects_set.add(light_obj)
-            
-            # Register the light's camera if it has one
-            for cam in light_obj.get_components(Camera3D):
-                if cam not in scene._cameras:
-                    scene._cameras.append(cam)
-                    if scene._main_camera is None:
-                        scene._main_camera = cam
-
-        # Note: awake_components() and start_components() should NOT be called here
-        # They should only be called when play mode begins
+            scene.add_object(light_obj)
 
         return scene
     

@@ -53,6 +53,7 @@ from engine.physics.solver_constants import (  # noqa: E402
     FACE_ALIGN_THRESHOLD,
     FACE_REST_ALIGN,
     UNSTABLE_SUPPORT_OFFSET,
+    LEDGE_CLUSTER_OFFSET,
     MAX_NORMAL_TANGENT_ARM,
     RESTING_TANGENTIAL_SPEED,
     MAX_ANGULAR_SPEED,
@@ -120,12 +121,10 @@ def _face_align_from_rotation(game_object, n: np.ndarray) -> float:
         R = game_object.transform.rotation_matrix
         R = np.ascontiguousarray(R, dtype=np.float64).reshape(3, 3)
         n64 = np.ascontiguousarray(n, dtype=np.float64).reshape(3)
-        if _USE_CYTHON and _cy_face_align is not None:
-            return float(_cy_face_align(R, n64))
+        # Columns are body axes. Rows are not face normals (row-vector upload).
         best = 0.0
         for i in range(3):
             best = max(best, abs(float(np.dot(R[:, i], n64))))
-            best = max(best, abs(float(np.dot(R[i, :], n64))))
         return best
     except Exception:
         return 0.0
@@ -495,16 +494,24 @@ def resolve_contact_3d(
             oa = oa * 0.25
             if float(np.linalg.norm(oa)) < 0.5:
                 oa = np.zeros(3)
-            speed = float(np.linalg.norm(va))
-            if speed < 0.08:
-                va = np.zeros(3)
-            elif mu_s > 1e-6 and speed < 0.35:
-                # Nearly stopped on a rough floor → stick
-                va = np.zeros(3)
+            # Rotation-locked characters (i_inv is None) keep linear velocity;
+            # the controller owns stopping, not the face-rest snap.
+            if i_inv_a is not None:
+                speed = float(np.linalg.norm(va))
+                if speed < 0.08:
+                    va = np.zeros(3)
+                elif mu_s > 1e-6 and speed < 0.35:
+                    va = np.zeros(3)
         if inv_mass_b > 0.0:
             ob = ob * 0.25
             if float(np.linalg.norm(ob)) < 0.5:
                 ob = np.zeros(3)
+            if i_inv_b is not None:
+                speed_b = float(np.linalg.norm(vb))
+                if speed_b < 0.08:
+                    vb = np.zeros(3)
+                elif mu_s > 1e-6 and speed_b < 0.35:
+                    vb = np.zeros(3)
 
     elif not unstable and w_n < 0.5:
         damp = 0.72 + 0.2 * w_n
@@ -647,6 +654,143 @@ def resolve_contacts_3d_multi(
     return va, _clamp_omega(oa), vb, _clamp_omega(ob), any_unstable
 
 
+def apply_split_positional_correction(
+    transform, contact_point, normal, depth: float, *, allow_rotation: bool = True,
+) -> float:
+    """Separate *depth* along *normal*, rotating when the contact is off-COM.
+
+    A full linear push from a corner lifts the whole body and leaves it
+    hovering. Off-center contacts rotate so other corners drop instead.
+    Returns the in-plane support offset.
+
+    *allow_rotation* should be True only for a real partial support (cube
+    hanging off a stair). A full-face rest with a numerically lopsided
+    clip must stay linear or it pumps spin every frame.
+    """
+    if transform is None or depth <= 0.0:
+        return 0.0
+    n = _as_np3(normal)
+    nlen = float(np.linalg.norm(n))
+    if nlen < 1e-12:
+        return 0.0
+    n = n / nlen
+    com = _as_np3(transform.position)
+    cp = _as_np3(contact_point)
+    r = cp - com
+    r_t = r - n * float(np.dot(r, n))
+    off = float(np.linalg.norm(r_t))
+
+    # Full-face rest, or a contact that is still under the COM: linear only.
+    if (not allow_rotation) or off < LEDGE_CLUSTER_OFFSET:
+        transform._local_position = transform._local_position + Vector3(
+            float(n[0] * depth), float(n[1] * depth), float(n[2] * depth)
+        )
+        transform._mark_dirty()
+        return off
+
+    # Larger in-plane offset → more rotation, less COM hoist. A cube
+    # hanging off a stair must drop the unsupported side, not levitate.
+    lin_frac = max(0.12, min(0.28, 0.05 / off))
+    lin = depth * lin_frac
+    rot = depth - lin
+    transform._local_position = transform._local_position + Vector3(
+        float(n[0] * lin), float(n[1] * lin), float(n[2] * lin)
+    )
+    # ω × r_t = n * rot  →  ω = (r_t × n) * rot / |r_t|²
+    w = _cross(r_t, n) * (rot / (off * off))
+    angle = float(np.linalg.norm(w))
+    max_angle = 0.14
+    if angle > max_angle:
+        w = w * (max_angle / angle)
+        angle = max_angle
+    if angle > 1e-8:
+        from engine.types.quaternion import Quaternion
+        axis = w / angle
+        dq = Quaternion.from_axis_angle(
+            (float(axis[0]), float(axis[1]), float(axis[2])), angle
+        )
+        q = transform._local_quaternion
+        transform.set_rotation_quaternion(dq * q)
+    else:
+        transform._mark_dirty()
+    return off
+
+
+def select_manifold_support(
+    contact_point,
+    contact_points,
+    com,
+    normal,
+    face_align_a: float = 0.0,
+    face_align_b: float = 0.0,
+    partial_support: bool = False,
+):
+    """Choose multi-point face rest vs a single off-COM tip contact.
+
+    A well-aligned face on a full support is a stable rest (multi-point).
+    A partial support — a cube hanging off a stair — stays on the single
+    deepest point so gravity can tip.
+
+    Returns
+    -------
+    (multi_pts or None, single_cp, cluster_offset)
+    """
+    n = _as_np3(normal)
+    nlen = float(np.linalg.norm(n))
+    if nlen > 1e-12:
+        n = n / nlen
+    com = _as_np3(com)
+
+    pts = []
+    depths = []
+    if contact_points:
+        for item in contact_points:
+            p = np.asarray(item[0], dtype=np.float64).reshape(3)
+            d = float(item[1])
+            if d < -1e-4:
+                continue
+            pts.append(p)
+            depths.append(d)
+
+    def _offset(p):
+        r = p - com
+        r_t = r - n * float(np.dot(r, n))
+        return float(np.linalg.norm(r_t))
+
+    if not pts:
+        if contact_point is None:
+            return None, com.copy(), 0.0
+        cp = _as_np3(contact_point)
+        return None, cp, _offset(cp)
+
+    acc = np.zeros(3, dtype=np.float64)
+    for p in pts:
+        acc += p
+    centroid = acc / float(len(pts))
+    off = _offset(centroid)
+
+    face_like = max(float(face_align_a), float(face_align_b)) >= FACE_REST_ALIGN
+    floor_like = abs(float(n[1])) > 0.7
+    hanging = bool(partial_support)
+
+    if face_like and floor_like and (not hanging):
+        if len(pts) > 1:
+            keep = pts[:MAX_MANIFOLD_POINTS]
+            multi = np.ascontiguousarray(keep, dtype=np.float64)
+            return multi, centroid, off
+        # Single reported point on a full face: snap under COM so a
+        # numerically-chosen corner cannot rock the body.
+        ref = pts[0] if pts else centroid
+        com_on_plane = com - n * float(np.dot(com - ref, n))
+        return None, com_on_plane, 0.0
+
+    # Real ledge: deepest point has the largest lever arm
+    if hanging:
+        i = int(np.argmax(np.asarray(depths, dtype=np.float64)))
+        return None, pts[i], off
+    return None, centroid, off
+
+
 def estimate_contact_point(pos_a, pos_b, normal, depth: float = 0.0) -> np.ndarray:
     pa = _as_np3(pos_a)
     pb = _as_np3(pos_b)
@@ -715,6 +859,8 @@ def body_state_from_rigidbody(rb, game_object, is_immovable: bool):
     omega = _as_np3(rb.angular_velocity)
     mass = float(rb.mass) if rb.mass > 1e-10 else 1e-10
     inv_mass = 1.0 / mass
+    if getattr(rb, "freeze_rotation", False):
+        return pos, vel, np.zeros(3, dtype=np.float64), inv_mass, None
     try:
         i_inv = np.asarray(rb.get_world_inertia_inv_matrix(), dtype=np.float64)
     except Exception:
@@ -733,12 +879,18 @@ def apply_body_state(
         return
     from engine.component import Time
 
+    if getattr(rb, "freeze_rotation", False):
+        omega = np.zeros(3, dtype=np.float64)
+    if getattr(rb, "never_sleep", False):
+        allow_sleep = False
+
     lin = float(np.linalg.norm(vel))
     ang = float(np.linalg.norm(omega))
 
     # Snap micro residuals only on stable face rest. On edges/vertices
     # (allow_sleep=False) small tip rates must accumulate under gravity.
-    if allow_sleep:
+    # Locked characters keep commanded walk speed — do not snap linear.
+    if allow_sleep and not getattr(rb, "freeze_rotation", False):
         if lin < 0.06:
             vel = np.zeros(3, dtype=np.float64)
             lin = 0.0

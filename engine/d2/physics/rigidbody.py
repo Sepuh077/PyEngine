@@ -290,8 +290,13 @@ class Rigidbody2D(Component):
     def update(self):
         if Time._skip_rigidbody_frame_update:
             return
-        if self.is_static or self.is_kinematic or self._is_sleeping:
+        if self.is_static or self.is_kinematic:
             return
+        if self._is_sleeping:
+            v = self._velocity
+            if (float(v.x) ** 2 + float(v.y) ** 2) <= 1e-10:
+                return
+            self.wake()
 
         dt = Time.delta_time
         if dt <= 0.0:
@@ -299,7 +304,12 @@ class Rigidbody2D(Component):
 
         has_go = self.game_object is not None
 
-        if _USE_CYTHON:
+        from engine.physics.world import get_physics_world
+        world = get_physics_world(self)
+        gx, gy = world.gravity_x, world.gravity_y
+        default_g = abs(gx) < 1e-9 and abs(gy + 9.81) < 1e-6
+
+        if _USE_CYTHON and default_g:
             result = _cy_rb_update_2d(
                 self._velocity.x, self._velocity.y,
                 float(self._angular_velocity),
@@ -341,7 +351,8 @@ class Rigidbody2D(Component):
             self._angular_velocity *= ang_drag_factor
 
         if self.use_gravity:
-            vy -= 9.81 * self.gravity_scale * dt
+            vx += gx * self.gravity_scale * dt
+            vy += gy * self.gravity_scale * dt
 
         self._velocity = Vector2(vx, vy)
 

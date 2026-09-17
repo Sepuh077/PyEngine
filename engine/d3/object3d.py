@@ -82,10 +82,6 @@ class Object3D(Component):
 
     def _post_process_geometry(self, geometry_name: str):
         if self.mesh is not None and len(self.mesh.vertices) > 0:
-            # Center geometry
-            center = self.mesh.vertices.mean(axis=0)
-            self.mesh.apply_translation(-center)
-
             self._local_min = self.mesh.vertices.min(axis=0)
             self._local_max = self.mesh.vertices.max(axis=0)
             self._local_radius = np.linalg.norm(self.mesh.vertices, axis=1).max()
@@ -99,10 +95,14 @@ class Object3D(Component):
         loaded = trimesh.load(filename)
 
         if isinstance(loaded, trimesh.Scene):
-            geometries = list(loaded.geometry.values())
-            if not geometries:
-                raise ValueError(f"No geometry found in {filename}")
-            mesh = trimesh.util.concatenate(geometries)
+            dumped = loaded.dump(concatenate=True)
+            if dumped is None or (hasattr(dumped, "__len__") and len(dumped) == 0):
+                geometries = list(loaded.geometry.values())
+                if not geometries:
+                    raise ValueError(f"No geometry found in {filename}")
+                mesh = trimesh.util.concatenate(geometries)
+            else:
+                mesh = dumped
         else:
             mesh = loaded
 

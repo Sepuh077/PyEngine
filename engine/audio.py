@@ -126,7 +126,7 @@ class AudioListener(Component):
     @property
     def world_position(self) -> Vector3:
         if self.game_object:
-            return self.game_object.transform.position
+            return self.game_object.transform.world_position
         return Vector3.zero()
 
     @property
@@ -236,6 +236,9 @@ class AudioSource(Component):
         if self.play_on_awake and self.clip:
             self.play()
 
+    def on_detach(self):
+        self.stop()
+
     def update(self):
         if self._channel is None or not self._channel.get_busy():
             return
@@ -309,7 +312,11 @@ class AudioSource(Component):
             self._apply_volume()
             return
 
-        src_pos = self.game_object.transform.position if self.game_object else Vector3.zero()
+        src_pos = (
+            self.game_object.transform.world_position
+            if self.game_object
+            else Vector3.zero()
+        )
         ear_pos = listener.world_position
 
         offset = src_pos - ear_pos

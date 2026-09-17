@@ -669,7 +669,7 @@ def resolve_contacts_3d_multi_fast(
 
 
 def face_align_from_matrix_fast(double[:, ::1] R, double[::1] n):
-    """Max |dot| of body axes (rows and columns) with contact normal."""
+    """Max |dot| of body axes (columns of R) with the contact normal."""
     cdef double nx = n[0], ny = n[1], nz = n[2]
     cdef double nlen = _len3(nx, ny, nz)
     cdef double best = 0.0, d
@@ -677,11 +677,9 @@ def face_align_from_matrix_fast(double[:, ::1] R, double[::1] n):
     if nlen < 1e-12:
         return 0.0
     nx /= nlen; ny /= nlen; nz /= nlen
+    # Columns are body axes in world space. Rows are not face normals.
     for i in range(3):
         d = fabs(R[0, i] * nx + R[1, i] * ny + R[2, i] * nz)
-        if d > best:
-            best = d
-        d = fabs(R[i, 0] * nx + R[i, 1] * ny + R[i, 2] * nz)
         if d > best:
             best = d
     return best

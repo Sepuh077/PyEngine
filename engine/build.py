@@ -17,7 +17,13 @@ Usage:
 import os
 import sys
 import subprocess
-import tomllib
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
 import glob
 import shutil
 import argparse
@@ -69,6 +75,9 @@ class BuildSystem:
         if not config_file.exists():
             return defaults
 
+        if tomllib is None:
+            print("Warning: tomllib/tomli not available; using build defaults.")
+            return defaults
         with open(config_file, "rb") as f:
             data = tomllib.load(f)
 

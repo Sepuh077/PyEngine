@@ -29,6 +29,8 @@ from engine.d3.physics.collision_manifold import (
     _make_manifold,
     _obb_contact_point,
     _obb_multi_contact_points,
+    _obb_partial_support,
+    _representative_contact,
 )
 from engine.d3.physics.types import ColliderType
 
@@ -299,17 +301,25 @@ def _batch_manifold_group_3d(colliders, ta, tb, items, results):
                 depth = float(deps[i])
                 ca_o = colliders[ia].obb
                 cb_o = colliders[ib].obb
-                contact = _obb_contact_point(
-                    ca_o[0], ca_o[1], ca_o[2],
-                    cb_o[0], cb_o[1], cb_o[2],
-                    normal, depth,
-                )
                 multi = _obb_multi_contact_points(
                     ca_o[0], ca_o[1], ca_o[2],
                     cb_o[0], cb_o[1], cb_o[2],
                     normal, depth,
                 )
-                results[k] = _make_manifold(normal, depth, contact, multi)
+                if multi:
+                    contact = _representative_contact(multi)
+                else:
+                    contact = _obb_contact_point(
+                        ca_o[0], ca_o[1], ca_o[2],
+                        cb_o[0], cb_o[1], cb_o[2],
+                        normal, depth,
+                    )
+                partial = _obb_partial_support(
+                    ca_o[0], ca_o[1], ca_o[2],
+                    cb_o[0], cb_o[1], cb_o[2],
+                    normal,
+                )
+                results[k] = _make_manifold(normal, depth, contact, multi, partial)
         return
 
     # --- Fallback: per-pair using existing manifold functions ---

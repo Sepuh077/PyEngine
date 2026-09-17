@@ -102,6 +102,7 @@ class WindowBase:
         background_color: ColorType = (0.1, 0.1, 0.15),
         use_pygame_window: bool = True,
         use_pygame_events: bool = True,
+        vsync: bool = False,
     ):
         if not HAS_MODERNGL:
             raise ImportError(
@@ -129,7 +130,10 @@ class WindowBase:
             flags = pygame.OPENGL | pygame.DOUBLEBUF
             if resizable:
                 flags |= pygame.RESIZABLE
-            pygame.display.set_mode((width, height), flags)
+            try:
+                pygame.display.set_mode((width, height), flags, vsync=1 if vsync else 0)
+            except TypeError:
+                pygame.display.set_mode((width, height), flags)
             pygame.display.set_caption(title)
             pygame.event.set_allowed([
                 pygame.QUIT,
@@ -138,6 +142,7 @@ class WindowBase:
                 pygame.MOUSEBUTTONDOWN,
                 pygame.MOUSEBUTTONUP,
                 pygame.MOUSEMOTION,
+                pygame.MOUSEWHEEL,
                 pygame.VIDEORESIZE,
             ])
 
@@ -164,6 +169,7 @@ class WindowBase:
 
         # -- 2D HUD surface + fullscreen quad --------------------------------
         self._2d_surface = pygame.Surface((width, height), pygame.SRCALPHA)
+        self._2d_dirty = False
         self._fonts: dict = {}
         self._image_cache: dict = {}
 
@@ -370,13 +376,22 @@ class WindowBase:
     # 2D overlay rendering (HUD)
     # =======================================================================
 
+    def _mark_2d(self) -> None:
+        self._2d_dirty = True
+
     def _render_2d_overlay(self):
         """Upload HUD surface to GPU texture and render as fullscreen quad."""
         if self._current_scene:
             self._current_scene.canvas.draw(self._2d_surface)
+            if getattr(self._current_scene.canvas, "has_content", False):
+                self._2d_dirty = True
+
+        if not getattr(self, "_2d_dirty", False):
+            return
 
         data = pygame.image.tostring(self._2d_surface, "RGBA", False)
         self._2d_texture.write(data)
+        self._2d_dirty = False
 
         self._ctx.disable(moderngl.DEPTH_TEST)
         self._2d_texture.use(location=0)
@@ -397,6 +412,7 @@ class WindowBase:
         anchor_y: str = 'top',
         baseline_adjust: bool = True,
     ) -> None:
+        self._mark_2d()
         font = self._get_font(font_name, font_size)
         if len(color) == 3:
             rgb = tuple(int(c * 255) for c in color)
@@ -433,6 +449,7 @@ class WindowBase:
         self, x: int, y: int, width: int, height: int,
         color: ColorType, border_width: int = 0,
     ) -> None:
+        self._mark_2d()
         if len(color) == 3:
             col = tuple(int(c * 255) for c in color) + (255,)
         else:
@@ -637,6 +654,15 @@ class WindowBase:
                     self._current_scene.on_mouse_motion(x, y, dx, dy)
                 self.on_mouse_motion(x, y, dx, dy)
 
+            elif event.type == pygame.MOUSEWHEEL:
+                scroll_x = int(getattr(event, "x", 0) or 0)
+                scroll_y = int(getattr(event, "y", 0) or 0)
+                Input._mouse_scroll = (scroll_x, scroll_y)
+                x, y = Input.get_mouse_position()
+                if self._current_scene:
+                    self._current_scene.on_mouse_scroll(x, y, scroll_x, scroll_y)
+                self.on_mouse_scroll(x, y, scroll_x, scroll_y)
+
             elif event.type == pygame.VIDEORESIZE:
                 self.width = event.w
                 self.height = event.h
@@ -666,7 +692,10 @@ class WindowBase:
             self.start(start_components=False)
             self._running = True
 
-        raw_dt = self._clock.tick(self._fps) / 1000.0
+        if self._fps and self._fps > 0:
+            raw_dt = self._clock.tick(self._fps) / 1000.0
+        else:
+            raw_dt = self._clock.tick() / 1000.0
         Time.set(raw_dt)  # clamps via Time.maximum_delta_time
         self._delta_time = Time.delta_time
         frame_dt = Time.delta_time
@@ -876,6 +905,7 @@ class WindowBase:
 
     def run(self, fps: int = 60):
         self._fps = fps
+        self.start()
         self._running = True
         while self._running:
             self.tick(fps)

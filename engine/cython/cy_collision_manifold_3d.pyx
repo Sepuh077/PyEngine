@@ -462,12 +462,19 @@ def obb_multi_contact_points_fast(
         clip_out = tmp_mv
         n_clip = n_tmp
 
-    if n_clip < 2:
+    if n_clip == 1:
+        sep = rnx * clip_in[0, 0] + rny * clip_in[0, 1] + rnz * clip_in[0, 2] - ref_plane_d
         pt = np.empty(3, dtype=np.float64)
-        pt[0] = 0.5 * (Ca[0] + Cb[0])
-        pt[1] = 0.5 * (Ca[1] + Cb[1])
-        pt[2] = 0.5 * (Ca[2] + Cb[2])
-        return [(pt, float(depth))]
+        pt[0] = clip_in[0, 0] - rnx * sep
+        pt[1] = clip_in[0, 1] - rny * sep
+        pt[2] = clip_in[0, 2] - rnz * sep
+        point_depth = -sep
+        if point_depth < 0.0:
+            point_depth = 0.0
+        return [(pt, float(point_depth))]
+    if n_clip < 1:
+        # Let the Python wrapper fall back to penetrating vertices.
+        return []
 
     contacts = []
     for i in range(n_clip):
@@ -484,10 +491,6 @@ def obb_multi_contact_points_fast(
         contacts.append((pt, float(point_depth)))
 
     if not contacts:
-        pt = np.empty(3, dtype=np.float64)
-        pt[0] = 0.5 * (Ca[0] + Cb[0])
-        pt[1] = 0.5 * (Ca[1] + Cb[1])
-        pt[2] = 0.5 * (Ca[2] + Cb[2])
-        return [(pt, float(depth))]
+        return []
 
     return contacts

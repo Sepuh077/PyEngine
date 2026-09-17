@@ -1,7 +1,9 @@
 """
 Scene2D - A 2D scene that extends the shared Scene base.
 """
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
+import json
+import uuid
 
 from engine.scene import Scene
 from engine.gameobject import GameObject
@@ -158,3 +160,76 @@ class Scene2D(Scene):
                 renderables.append(obj2d)
         renderables.sort(key=lambda o: o.sort_key)
         return renderables
+
+    def save(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(self._to_scene_dict(), handle, indent=2)
+
+    @classmethod
+    def load(cls, path: str) -> "Scene2D":
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return cls._from_scene_dict(data)
+
+    def _to_scene_dict(self) -> dict:
+        cam = self.main_camera
+        cam_pos = cam.position if cam is not None else None
+        cam_go = cam.game_object if cam else None
+        visible_objects = [
+            obj for obj in self.objects
+            if not getattr(obj, "_is_particle_system_particle", False)
+            and obj is not cam_go
+        ]
+        camera_block = {}
+        if cam is not None and cam_pos is not None:
+            camera_block = {
+                "x": float(cam_pos.x),
+                "y": float(cam_pos.y),
+                "zoom": float(cam.zoom),
+                "orthographic_size": float(getattr(cam, "orthographic_size", 5.0)),
+            }
+        return {
+            "_mode": "2d",
+            "camera": camera_block,
+            "objects": [obj._to_prefab_dict() for obj in visible_objects],
+        }
+
+    @classmethod
+    def _from_scene_dict(cls, data: dict) -> "Scene2D":
+        scene = cls()
+        scene.clear_objects()
+
+        cam_data = data.get("camera", {})
+        if cam_data:
+            cam_obj = GameObject("Main Camera")
+            cam = Camera2D(
+                zoom=cam_data.get("zoom", 1.0),
+                orthographic_size=cam_data.get("orthographic_size", 5.0),
+                is_main=True,
+            )
+            cam_obj.add_component(cam)
+            cam_obj.transform.position = (
+                cam_data.get("x", 0.0),
+                cam_data.get("y", 0.0),
+                0.0,
+            )
+            scene.add_object(cam_obj)
+
+        go_registry: Dict[str, GameObject] = {}
+        loaded: List[GameObject] = []
+        for obj_data in data.get("objects", []):
+            obj = GameObject._from_prefab_dict(obj_data)
+            if obj.get_component(Camera2D) and len(obj.components) <= 2:
+                continue
+            if obj._id in go_registry:
+                obj._id = str(uuid.uuid4())
+            go_registry[obj._id] = obj
+            loaded.append(obj)
+
+        from engine.d3.scene import Scene3D
+        for obj in loaded:
+            Scene3D._resolve_component_references(obj, go_registry)
+            scene.add_object(obj)
+
+        GameObject._relink_transform_hierarchy(loaded)
+        return scene

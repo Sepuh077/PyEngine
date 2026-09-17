@@ -720,7 +720,7 @@ class ParticleSystem(Component):
                         particle.velocity = Vector3(vel_value)
 
                 # Position already integrated in C (local_position updated).
-                # Sync to transform.
+                # Sync to transform. World-space particles must not add v*dt again.
                 if self.is_local and self.game_object:
                     new_world_pos = self.game_object.transform.world_position + particle.local_position
                     if self.collider is not None:
@@ -728,7 +728,7 @@ class ParticleSystem(Component):
                     else:
                         particle.obj.transform.world_position = new_world_pos
                 else:
-                    new_pos = particle.obj.transform.position + particle.velocity * delta_time
+                    new_pos = particle.local_position
                     if self.collider is not None:
                         self._move_with_collisions(particle, new_pos)
                     else:

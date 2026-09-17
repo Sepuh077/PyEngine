@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import List, Optional, Type, TypeVar, Generator, Any, Dict, Tuple, Union, TYPE_CHECKING
 import importlib
 import json
@@ -73,6 +75,7 @@ class GameObject:
         self._rigidbody = None   # Rigidbody2D or Rigidbody3D
         self._animator = None
         self._particle_system = None  # ParticleSystem / ParticleSystem2D
+        self._audio_source = None
         self._object2d = None    # Object2D renderable
         self._object3d = None    # Object3D renderable
 
@@ -125,7 +128,7 @@ class GameObject:
         else:
             # Store as string, but also register with Tag system
             self._tag = str(value)
-            Tag.create(str(value))  # Auto-register string tags
+            Tag.get_or_create(str(value))
 
     def add_component(self, component: Component) -> Component:
         # Enforce that certain components are singular per GameObject.
@@ -195,6 +198,9 @@ class GameObject:
         elif cls_name in ("ParticleSystem", "ParticleSystem2D"):
             self._particle_system = component
             self._refresh_updatable_registration()
+        elif cls_name == "AudioSource":
+            self._audio_source = component
+            self._refresh_updatable_registration()
         elif cls_name == "Object2D":
             self._object2d = component
         elif cls_name == "Object3D":
@@ -247,6 +253,8 @@ class GameObject:
         if self._animator is not None:
             return True
         if self._particle_system is not None:
+            return True
+        if self._audio_source is not None:
             return True
         if self._active_coroutines or self._end_of_frame_coroutines:
             return True
@@ -309,11 +317,18 @@ class GameObject:
             self._animator = None
         if self._particle_system is component:
             self._particle_system = None
+        if self._audio_source is component:
+            self._audio_source = None
         if self._object2d is component:
             self._object2d = None
         if self._object3d is component:
             self._object3d = None
 
+        try:
+            component.on_detach()
+        except Exception:
+            from engine.log import get_logger
+            get_logger("gameobject").exception("on_detach failed on %r", component)
         component.game_object = None
         self._refresh_updatable_registration()
         return True
@@ -403,6 +418,8 @@ class GameObject:
         )
         if new_end_of_frame:
             self._end_of_frame_coroutines.extend(new_end_of_frame)
+        if not self._active_coroutines and not self._end_of_frame_coroutines:
+            self._refresh_updatable_registration()
 
     def _update_end_of_frame_coroutines(self, delta_time: float):
         """Processes coroutines waiting for end of frame."""
@@ -413,6 +430,8 @@ class GameObject:
         )
         if deferred_end_of_frame:
             self._end_of_frame_coroutines.extend(deferred_end_of_frame)
+        if not self._active_coroutines and not self._end_of_frame_coroutines:
+            self._refresh_updatable_registration()
 
     def update(self):
         """Per-frame update (variable dt). Only calls overridden Script.update."""
@@ -453,6 +472,10 @@ class GameObject:
                 ps.start()
                 ps._started = True
             ps.update()
+
+        audio = self._audio_source
+        if audio is not None and audio.enabled:
+            audio.update()
 
         # Update coroutines (main phase)
         self._update_coroutines(Time.delta_time)
@@ -585,13 +608,30 @@ class GameObject:
             if component is None:
                 continue
             if isinstance(component, Transform):
+                old = game_object.transform
+                game_object._unindex_component(old)
                 game_object.transform = component
                 game_object.components[0] = component
                 component.game_object = game_object
+                game_object._index_component(component)
             else:
                 game_object.add_component(component)
 
         return game_object
+
+    @staticmethod
+    def _relink_transform_hierarchy(objects) -> None:
+        """Re-run parent setters so ``_children`` matches deserialized ``_parent``."""
+        for obj in objects:
+            transform = obj.transform
+            parent = getattr(transform, "_parent", None)
+            if parent is None:
+                continue
+            transform._parent = None
+            try:
+                transform.parent = parent
+            except ValueError:
+                transform._parent = None
 
     @staticmethod
     def _component_to_prefab(component: Component, component_index: int = 0) -> Dict[str, Any]:
@@ -1340,23 +1380,16 @@ class Prefab:
         # Update tag (shared across instances)
         instance.tag = self._data.get("tag")
         
-        # Update components (except Transform which we handle specially)
-        # Remove all non-Transform components
-        instance.components = [c for c in instance.components if isinstance(c, Transform)]
-        
-        # Re-add components from prefab data
+        for comp in list(instance.components):
+            if not isinstance(comp, Transform):
+                instance.remove_component(comp)
+
         components_data = self._data.get("components", [])
         for comp_data in components_data:
             component = GameObject._component_from_prefab(comp_data)
-            if component is None:
+            if component is None or isinstance(component, Transform):
                 continue
-            if isinstance(component, Transform):
-                # Keep existing transform but update its properties (except position)
-                # Actually we want to preserve the instance's transform entirely
-                # So skip the transform from prefab
-                continue
-            else:
-                instance.add_component(component)
+            instance.add_component(component)
         
         # Restore instance-specific fields (not shared)
         instance.transform.position = current_position
@@ -1386,8 +1419,9 @@ class Prefab:
         if self._data is None:
             raise ValueError(f"Cannot instantiate prefab: data not loaded from {self.path}")
         
-        # Create a new GameObject from prefab data
+        # Create a new GameObject from prefab data (fresh ID per instance)
         obj = GameObject._from_prefab_dict(self._data)
+        obj._id = str(uuid.uuid4())
         
         # Set position
         if position is not None:

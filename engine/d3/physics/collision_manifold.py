@@ -65,8 +65,12 @@ class CollisionManifold:
     # resting contacts (e.g. a box face sitting on a floor produces 4 points).
     # Falls back to the single contact_point / depth when empty.
     contact_points: Optional[list] = None
+    # True when only part of A's support feature overlaps B (cube hanging
+    # off a stair).  The solver must not treat this as a centered face rest.
+    partial_support: bool = False
 
-def _make_manifold(normal, depth, contact_point=None, contact_points=None) -> CollisionManifold:
+def _make_manifold(normal, depth, contact_point=None, contact_points=None,
+                   partial_support: bool = False) -> CollisionManifold:
     """Build a manifold with float32 normal/contact and guaranteed unit normal."""
     n = np.asarray(normal, dtype=np.float32).reshape(3)
     nlen = float(np.linalg.norm(n))
@@ -82,7 +86,7 @@ def _make_manifold(normal, depth, contact_point=None, contact_points=None) -> Co
         cps = []
         for pt, d in contact_points:
             cps.append((np.asarray(pt, dtype=np.float32).reshape(3), float(d)))
-    return CollisionManifold(n, float(depth), cp, cps)
+    return CollisionManifold(n, float(depth), cp, cps, bool(partial_support))
 
 
 def _obb_world_aabb(C, A, E):
@@ -90,6 +94,53 @@ def _obb_world_aabb(C, A, E):
     half = np.abs(A) @ np.asarray(E, dtype=np.float64)
     c = np.asarray(C, dtype=np.float64)
     return c - half, c + half
+
+
+def _point_in_obb(p, C, A, E, slop: float = 0.03) -> bool:
+    """True if world point *p* is inside the OBB (with a small surface slop)."""
+    local = np.asarray(A, dtype=np.float64).T @ (
+        np.asarray(p, dtype=np.float64).reshape(3) - np.asarray(C, dtype=np.float64).reshape(3)
+    )
+    e = np.asarray(E, dtype=np.float64).reshape(3)
+    return (
+        abs(float(local[0])) <= float(e[0]) + slop
+        and abs(float(local[1])) <= float(e[1]) + slop
+        and abs(float(local[2])) <= float(e[2]) + slop
+    )
+
+
+def _representative_contact(contacts):
+    """Centroid of a ``(point, depth)`` list."""
+    acc = np.zeros(3, dtype=np.float64)
+    for p, _d in contacts:
+        acc += np.asarray(p, dtype=np.float64).reshape(3)
+    return acc / float(len(contacts))
+
+
+def _com_projects_onto_obb(com, normal, C, A, E, slop: float = 0.02) -> bool:
+    """True if *com* projected onto B's support plane still lies inside B.
+
+    A cube on a large floor is over the floor even if it is slightly tilted.
+    A cube whose COM has slid past a stair edge is not.
+    """
+    n = np.asarray(normal, dtype=np.float64).reshape(3)
+    nlen = float(np.linalg.norm(n))
+    if nlen < 1e-12:
+        return True
+    n = n / nlen
+    com = np.asarray(com, dtype=np.float64).reshape(3)
+    C = np.asarray(C, dtype=np.float64).reshape(3)
+    A = np.asarray(A, dtype=np.float64).reshape(3, 3)
+    E = np.asarray(E, dtype=np.float64).reshape(3)
+    ext_n = float(np.sum(np.abs(A.T @ n) * E))
+    # Project COM onto B's support face (the face toward +n).
+    proj = com - n * (float(np.dot(com - C, n)) - ext_n)
+    return _point_in_obb(proj, C, A, E, slop=slop)
+
+
+def _obb_partial_support(Ca, Aa, Ea, Cb, Ab, Eb, normal) -> bool:
+    """True when A's COM does not project onto B (hanging off a ledge)."""
+    return not _com_projects_onto_obb(Ca, normal, Cb, Ab, Eb)
 
 
 def _obb_support_feature_centroid(C, A, E, direction, tol: float = None):
@@ -177,6 +228,20 @@ def _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth):
     if nlen < 1e-12:
         return 0.5 * (np.asarray(Ca, dtype=np.float64) + np.asarray(Cb, dtype=np.float64))
     n = n / nlen
+
+    # If only part of A's support face actually overlaps B (cube hanging
+    # off a stair), the full-face centroid is a phantom contact under the
+    # COM. Use the overlapping support vertices instead so depenetration
+    # and the impulse both act at the real corner/edge.
+    support_verts = _obb_support_feature_vertices(Ca, Aa, Ea, -n)
+    inside = [v for v in support_verts if _point_in_obb(v, Cb, Ab, Eb)]
+    if 0 < len(inside) < len(support_verts):
+        mid = sum(inside) / len(inside)
+        ext_n = float(np.sum(np.abs(np.asarray(Ab, dtype=np.float64).T @ n)
+                             * np.asarray(Eb, dtype=np.float64).reshape(3)))
+        plane_d = float(np.dot(np.asarray(Cb, dtype=np.float64).reshape(3), n)) + ext_n
+        sep = float(np.dot(mid, n)) - plane_d
+        return mid - n * sep
 
     # Feature on A that penetrates B (lowest face/edge/vertex vs a floor)
     pa = _obb_support_feature_centroid(Ca, Aa, Ea, -n)
@@ -315,7 +380,17 @@ def _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth):
     # Fast Cython path (face clip + per-point depths)
     if _USE_CYTHON and _cy_obb_multi is not None:
         try:
-            return _cy_obb_multi(Ca, Aa, Ea, Cb, Ab, Eb, n, float(depth))
+            cy_pts = _cy_obb_multi(Ca, Aa, Ea, Cb, Ab, Eb, n, float(depth))
+            if cy_pts:
+                if len(cy_pts) == 1:
+                    pt = np.asarray(cy_pts[0][0], dtype=np.float64).reshape(3)
+                    mid = 0.5 * (Ca + Cb)
+                    # Older .so fell back to the COM midpoint when the clip
+                    # produced a single vertex — that hoists a hanging cube.
+                    if float(np.linalg.norm(pt - mid)) > 1e-3:
+                        return cy_pts
+                else:
+                    return cy_pts
         except Exception:
             pass
 
@@ -393,7 +468,15 @@ def _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth):
         if not clipped:
             break
 
+    if len(clipped) == 1:
+        v = clipped[0]
+        sep = float(np.dot(ref_normal, v)) - ref_plane_d
+        proj = v - ref_normal * sep
+        return [(proj, max(-sep, 0.0))]
     if len(clipped) < 2:
+        verts = _obb_penetrating_vertices(Ca, Aa, Ea, Cb, Ab, Eb, n)
+        if verts:
+            return verts
         cp = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth)
         return [(cp, depth)]
 
@@ -411,9 +494,39 @@ def _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth):
         contacts.append((proj, point_depth))
 
     if not contacts:
+        verts = _obb_penetrating_vertices(Ca, Aa, Ea, Cb, Ab, Eb, n)
+        if verts:
+            return verts
         cp = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth)
         return [(cp, depth)]
 
+    return contacts
+
+
+def _obb_penetrating_vertices(Ca, Aa, Ea, Cb, Ab, Eb, n, slop: float = 0.03):
+    """A's vertices that lie inside B — the real support when a cube hangs off a ledge."""
+    Ca = np.asarray(Ca, dtype=np.float64).reshape(3)
+    Aa = np.asarray(Aa, dtype=np.float64).reshape(3, 3)
+    Ea = np.asarray(Ea, dtype=np.float64).reshape(3)
+    Cb = np.asarray(Cb, dtype=np.float64).reshape(3)
+    Ab = np.asarray(Ab, dtype=np.float64).reshape(3, 3)
+    Eb = np.asarray(Eb, dtype=np.float64).reshape(3)
+    n = np.asarray(n, dtype=np.float64).reshape(3)
+    AbT = Ab.T
+    contacts = []
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                v = Ca + Aa @ (np.array([sx, sy, sz], dtype=np.float64) * Ea)
+                local = AbT @ (v - Cb)
+                if (
+                    abs(float(local[0])) <= float(Eb[0]) + slop
+                    and abs(float(local[1])) <= float(Eb[1]) + slop
+                    and abs(float(local[2])) <= float(Eb[2]) + slop
+                ):
+                    ext_n = float(np.sum(np.abs(Ab.T @ n) * Eb))
+                    sep = float(np.dot(v - Cb, n)) - ext_n
+                    contacts.append((v.copy(), max(-sep, 0.0)))
     return contacts
 
 
@@ -551,9 +664,13 @@ def _obb_manifold(Ca, Aa, Ea, Cb, Ab, Eb) -> Optional[CollisionManifold]:
     if np.dot(best_axis, t) < 0:
         best_axis = -best_axis
 
-    contact = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, best_axis, min_overlap)
     multi = _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, best_axis, min_overlap)
-    return _make_manifold(best_axis, min_overlap, contact, multi)
+    if multi:
+        contact = _representative_contact(multi)
+    else:
+        contact = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, best_axis, min_overlap)
+    partial = _obb_partial_support(Ca, Aa, Ea, Cb, Ab, Eb, best_axis)
+    return _make_manifold(best_axis, min_overlap, contact, multi, partial)
 
 def obb_vs_obb_manifold(a: Collider3D, b: Collider3D) -> Optional[CollisionManifold]:
     Ca, Aa, Ea = a.get_world_obb()
@@ -576,9 +693,13 @@ def obb_vs_obb_manifold(a: Collider3D, b: Collider3D) -> Optional[CollisionManif
             return None
         nx, ny, nz, depth = result
         normal = np.array([nx, ny, nz], dtype=np.float32)
-        contact = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth)
         multi = _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth)
-        return _make_manifold(normal, depth, contact, multi)
+        if multi:
+            contact = _representative_contact(multi)
+        else:
+            contact = _obb_contact_point(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth)
+        partial = _obb_partial_support(Ca, Aa, Ea, Cb, Ab, Eb, normal)
+        return _make_manifold(normal, depth, contact, multi, partial)
 
     return _obb_manifold(Ca, Aa, Ea, Cb, Ab, Eb)
 
@@ -801,7 +922,10 @@ def sphere_vs_mesh_manifold(sph: Collider3D, mesh: Collider3D) -> Optional[Colli
     if mesh.mesh_data is None:
         return None
     vertices, faces, model_mat = mesh.mesh_data
-    cs_world, rs_world = sph.get_world_sphere()
+    sphere = sph.get_world_sphere()
+    if sphere is None:
+        return None
+    cs_world, rs_world = sphere
     
     try:
         inv_model = np.linalg.inv(model_mat)

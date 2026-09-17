@@ -87,10 +87,33 @@ def resolve_component_class(module_name: str, class_name: str) -> Type[Component
         if reg.__module__ == mod or (module_name, class_name) in _ALIASES:
             return reg
 
+    import sys
+
+    already = sys.modules.get(mod)
+    if already is not None:
+        existing_cls = getattr(already, cls_name, None)
+        if isinstance(existing_cls, type) and issubclass(existing_cls, Component):
+            register_component_type(existing_cls)
+            return existing_cls
+
+    if not (
+        mod == "engine"
+        or mod.startswith("engine.")
+        or mod.startswith("src.engine.")
+        or mod == "scripts"
+        or mod.startswith("scripts.")
+    ):
+        raise ValueError(
+            f"Refusing to import component module '{mod}'. "
+            "Only engine.* and project scripts.* are allowed."
+        )
+
     module = importlib.import_module(mod)
     comp_cls = getattr(module, cls_name, None)
     if comp_cls is None:
         raise ValueError(f"Component class '{cls_name}' not found in {mod}")
+    if not isinstance(comp_cls, type) or not issubclass(comp_cls, Component):
+        raise TypeError(f"{mod}.{cls_name} is not a Component subclass")
     # Auto-register for next time
     register_component_type(comp_cls)
     return comp_cls

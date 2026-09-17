@@ -85,6 +85,9 @@ class Scene:
         if not isinstance(obj, GameObject):
             obj = GameObject(str(obj))
 
+        if obj in self._objects_set:
+            return obj
+
         if position is not None:
             obj.transform.position = position
         if rotation is not None:
@@ -288,7 +291,10 @@ class Scene:
         if self._deferred_add:
             pending = list(self._deferred_add)
             self._deferred_add.clear()
+            destroyed = set(self._deferred_destroy)
             for obj, kwargs in pending:
+                if obj in destroyed:
+                    continue
                 self.add_object(obj, **kwargs)
 
     def _ensure_entity_container(self):
@@ -412,25 +418,28 @@ class Scene:
         if self._entity_container is not None:
             try:
                 self._updatables = self._entity_container.collect_updatables(self.objects)
-                return
             except Exception:
                 from engine.log import get_logger
                 get_logger("scene").debug(
                     "EntityContainer.collect_updatables failed, falling back to pure-Python",
                     exc_info=True,
                 )
+                self._entity_container = None
 
-        # Pure-Python fallback scan
-        self._updatables = [
-            obj for obj in self.objects
-            if (getattr(obj, '_scripts', None) and len(obj._scripts) > 0) or
-               getattr(obj, '_active_coroutines', None) or
-               getattr(obj, '_end_of_frame_coroutines', None) or
-               getattr(obj, '_rigidbody', None) is not None or
-               getattr(obj, '_animator', None) is not None or
-               getattr(obj, '_particle_system', None) is not None
-        ]
+        if self._entity_container is None:
+            self._updatables = [
+                obj for obj in self.objects
+                if hasattr(obj, "_has_frame_behavior") and obj._has_frame_behavior()
+            ]
         self._updatables_set = set(self._updatables)
+        self._fixed_updatables = [
+            obj for obj in self.objects if getattr(obj, "_scripts_fixed", None)
+        ]
+        self._fixed_updatables_set = set(self._fixed_updatables)
+        self._late_updatables = [
+            obj for obj in self.objects if getattr(obj, "_scripts_late", None)
+        ]
+        self._late_updatables_set = set(self._late_updatables)
 
 
 class SceneManager:
@@ -456,9 +465,14 @@ class SceneManager:
 
     @staticmethod
     def load_scene(path: str) -> 'Scene':
-        # Delegate to Scene3D.load for backward compat
+        import json
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if data.get("_mode") == "2d":
+            from engine.d2.scene2d import Scene2D
+            return Scene2D._from_scene_dict(data)
         from engine.d3.scene import Scene3D
-        return Scene3D.load(path)
+        return Scene3D._from_scene_dict(data)
 
     def load_scene_async(self, path, on_progress=None, on_complete=None, on_error=None):
         from engine.d3.scene import Scene3D
@@ -471,7 +485,7 @@ class SceneManager:
                 self._loading_progress = 0.1
                 if on_progress:
                     on_progress(0.1)
-                scene = Scene3D.load(path)
+                scene = SceneManager.load_scene(path)
                 self._loading_progress = 1.0
                 self._loaded_scene = scene
                 if on_progress:

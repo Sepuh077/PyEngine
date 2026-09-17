@@ -192,7 +192,15 @@ class Camera3D(Component):
             "tan_y": None,
         }
         self._target_cache = Vector3.zero()
-    
+
+    def on_attach(self):
+        scene = self.scene
+        cams = getattr(scene, "_cameras", None) if scene is not None else None
+        if cams is not None and self not in cams:
+            cams.append(self)
+            if getattr(scene, "_main_camera", None) is None:
+                scene._main_camera = self
+
     def __setattr__(self, name: str, value):
         """Override to sync viewport fields with viewport dataclass."""
         # Handle viewport_* fields syncing to viewport dataclass

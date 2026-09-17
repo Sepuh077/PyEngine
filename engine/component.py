@@ -448,10 +448,16 @@ class InspectorField(Generic[_T]):
         if obj is None:
             return self
         
-        value = getattr(obj, self.private_name, None)
-        if value is None:
-            return self.default_value
-        return value
+        if self.private_name is None or not hasattr(obj, self.private_name):
+            value = self.default_value
+            if isinstance(value, list):
+                value = list(value)
+            elif isinstance(value, dict):
+                value = dict(value)
+            if self.private_name is not None:
+                setattr(obj, self.private_name, value)
+            return value
+        return getattr(obj, self.private_name)
     
     def __set__(self, obj: Any, value: _T):
         """Set the field value.
@@ -633,6 +639,9 @@ class Component:
         pass
 
     def on_attach(self):
+        pass
+
+    def on_detach(self):
         pass
 
     def update(self):

@@ -18,6 +18,9 @@ FACE_REST_ALIGN = 0.985
 
 # In-plane COM offset (m) that marks edge/vertex / off-center support.
 UNSTABLE_SUPPORT_OFFSET = 0.06
+# Contact-cluster offset that means the body is hanging off a ledge/stair
+# (not just a few degrees of residual tilt on a full floor).
+LEDGE_CLUSTER_OFFSET = 0.15
 # 2D face–face: tip only when COM projects near the edge of the support face.
 FACE_TIP_OFFSET = 0.40
 

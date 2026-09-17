@@ -67,7 +67,8 @@ else:
 
 def _resolve_initial_scene(value):
     if isinstance(value, str) and value.strip().lower().endswith(".scene"):
-        return Scene3D.load(value)
+        from engine.scene import SceneManager
+        return SceneManager.load_scene(value)
 
     if isinstance(value, str) and ":" in value:
         mod_name, cls_name = value.split(":", 1)
@@ -388,11 +389,8 @@ else:
 
 def _resolve_initial_scene(value):
     if isinstance(value, str) and value.strip().lower().endswith(".scene"):
-        # For 2D scenes, you may need a 2D scene loader
-        # This is a placeholder; extend as needed for your .scene format
-        from engine.d2.scene2d import Scene2D as Scene2DClass
-        # Simple fallback: return a basic scene
-        return MainScene()
+        from engine.scene import SceneManager
+        return SceneManager.load_scene(value)
 
     if isinstance(value, str) and ":" in value:
         mod_name, cls_name = value.split(":", 1)
