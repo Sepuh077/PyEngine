@@ -1,12 +1,9 @@
 """Hierarchy tree widget for the editor scene graph."""
 from __future__ import annotations
 
-from typing import Optional, List, Any
-
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from engine.d3 import GameObject, Prefab
-from engine.editor.selection import EditorSelection
+from engine.d3 import GameObject
 
 
 class HierarchyTreeWidget(QtWidgets.QTreeWidget):

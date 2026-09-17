@@ -16,8 +16,8 @@ from engine.types import Vector3, Color, ColorType
 from engine.rendering.layers import ClearFlags, RenderLayer, Viewport
 
 if TYPE_CHECKING:
-    from .gameobject import GameObject
-    from .graphics.material import SkyboxMaterial
+    from engine.gameobject import GameObject
+    from engine.graphics.material import SkyboxMaterial
 
 
 class Camera3D(Component):

@@ -14,6 +14,7 @@ from engine.types import Vector3, Vector2
 
 if TYPE_CHECKING:
     from engine.scene import Scene
+    from engine.d3 import Scene3D
 
 T = TypeVar('T', bound=Component)
 

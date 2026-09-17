@@ -5,7 +5,7 @@ and helpers as the original monolithic class.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING
 from pathlib import Path
 
 # Qt / engine imports are resolved via the host EditorWindow module namespace
@@ -15,8 +15,9 @@ try:
 except ImportError:  # editor optional
     QtCore = QtGui = QtWidgets = None  # type: ignore
 
-from engine.gameobject import GameObject
-from engine.component import Script, InspectorField
+if TYPE_CHECKING:
+    from engine.d2 import Object2D, Camera2D
+    from engine.d2.physics import CircleCollider2D, BoxCollider2D, Rigidbody2D
 
 
 class PrefabInspectorMixin:

@@ -8,8 +8,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from pathlib import Path
 
-# Qt / engine imports are resolved via the host EditorWindow module namespace
-# when methods run; keep light imports here for type names used at definition time.
+# Mixin methods resolve globals in this module, not in window.py.
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
 except ImportError:  # editor optional
@@ -17,6 +16,7 @@ except ImportError:  # editor optional
 
 from engine.gameobject import GameObject
 from engine.component import Script, InspectorField
+from engine.editor.widgets import NoWheelIntSpinBox, NoWheelSpinBox
 
 
 class ScriptableInspectorMixin:

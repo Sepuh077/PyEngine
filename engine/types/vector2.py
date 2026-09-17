@@ -3,8 +3,12 @@ Vector2 - A 2D vector class similar to Unity's Vector2.
 """
 from __future__ import annotations
 import math
-from typing import Union, Tuple, Optional
+from typing import Union, Tuple, Optional, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from .vector3 import Vector3
+
 
 try:
     from engine.cython import CYTHON_ENABLED

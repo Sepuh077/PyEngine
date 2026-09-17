@@ -5,7 +5,7 @@ and helpers as the original monolithic class.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING
 from pathlib import Path
 
 # Qt / engine imports are resolved via the host EditorWindow module namespace
@@ -20,6 +20,9 @@ from engine.component import Script, InspectorField
 from engine.editor.console import ConsoleWidget
 from engine.editor.project_browser import FileIconView
 
+if TYPE_CHECKING:
+    from engine.d3 import Object3D
+    from engine.d2 import Object2D
 
 class FilesPanelMixin:
     def _setup_files_panel(self) -> None:

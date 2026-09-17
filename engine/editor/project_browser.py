@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, List, Any, Dict, Tuple
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from engine.gameobject import GameObject
-from engine.editor.widgets import NoWheelSpinBox, NoWheelIntSpinBox, NoWheelSlider
 
 
 class FileIconView(QtWidgets.QListView):

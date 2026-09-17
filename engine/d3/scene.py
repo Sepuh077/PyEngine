@@ -6,6 +6,7 @@ import json
 import uuid
 import pygame
 
+from engine import Transform
 from engine.scene import Scene, SceneManager  # noqa: F401 – re-export SceneManager
 from engine.gameobject import GameObject
 from engine.d3.object3d import Object3D

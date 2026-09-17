@@ -5,9 +5,6 @@ and helpers as the original monolithic class.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
-from pathlib import Path
-
 # Qt / engine imports are resolved via the host EditorWindow module namespace
 # when methods run; keep light imports here for type names used at definition time.
 try:
@@ -15,8 +12,6 @@ try:
 except ImportError:  # editor optional
     QtCore = QtGui = QtWidgets = None  # type: ignore
 
-from engine.gameobject import GameObject
-from engine.component import Script, InspectorField
 from engine.editor.scene import EditorScene, EditorScene2D
 
 

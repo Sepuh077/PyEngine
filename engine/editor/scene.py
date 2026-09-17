@@ -1,6 +1,8 @@
 from engine.d3.scene import Scene3D
 from engine.d2.scene2d import Scene2D
 
+import json
+
 
 class EditorScene(Scene3D):
     def __init__(self) -> None:

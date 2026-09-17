@@ -11,7 +11,7 @@ import pygame
 from engine.types import Color, ColorType
 
 if TYPE_CHECKING:
-    from .window import Window3D
+    from engine.d3 import Window3D
 
 # Module-level active window (single-window like Arcade)
 _current_window: Optional[Window3D] = None
@@ -27,7 +27,7 @@ def get_window() -> Optional[Window3D]:
     """Return the currently running window (like arcade.get_window())."""
     # Lazy import avoids circular imports
     if TYPE_CHECKING:
-        from .window import Window3D
+        from engine.d3 import Window3D
     return _current_window
 
 
