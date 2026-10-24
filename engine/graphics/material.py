@@ -121,12 +121,41 @@ class Material:
 
     @property
     def color_vec4(self) -> np.ndarray:
-        c = np.array(self.color, dtype=np.float32)
+        # The renderer reads this several times per object per frame, and each
+        # call otherwise allocates arrays and runs a max() reduction.  Colours
+        # are immutable tuples in normal use, so an identity+value check on
+        # (color, alpha) is enough to reuse the previous result; assigning a new
+        # colour or alpha misses the check and recomputes.
+        color = self.color
+        cached = self.__dict__.get('_color_vec4_cache')
+        if cached is not None and cached[0] is color and cached[1] == self.alpha:
+            return cached[2]
+
+        c = np.array(color, dtype=np.float32)
         if c.max() > 1.0:
             c /= 255.0
         if len(c) == 3:
-            return np.append(c, self.alpha)
+            c = np.append(c, self.alpha)
+        # Shared with every later caller, so make accidental in-place edits
+        # fail loudly instead of silently poisoning the cache.
+        c.flags.writeable = False
+        self.__dict__['_color_vec4_cache'] = (color, self.alpha, c, tuple(c))
         return c
+
+    @property
+    def color_vec4_tuple(self) -> tuple:
+        """``color_vec4`` as a plain tuple, for uniform writes and batch keys.
+
+        Cached alongside the array so the renderer does not rebuild a 4-tuple
+        from numpy scalars for every object, every frame.
+        """
+        cached = self.__dict__.get('_color_vec4_cache')
+        if cached is not None and cached[0] is self.color and cached[1] == self.alpha:
+            return cached[3]
+        value = self.color_vec4  # refreshes the cache
+        cached = self.__dict__.get('_color_vec4_cache')
+        # A subclass that overrides color_vec4 may not populate the cache.
+        return cached[3] if cached is not None else tuple(value)
 
 
 class UnlitMaterial(Material):

@@ -8,7 +8,7 @@ import pygame
 import numpy as np
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Union, TYPE_CHECKING
+from typing import Dict, List, Optional, Tuple, Union, TYPE_CHECKING
 from pathlib import Path
 
 import moderngl
@@ -18,6 +18,7 @@ from engine.gameobject import GameObject
 from engine.d3.object3d import Object3D
 from engine.graphics import UnlitMaterial, LitMaterial, SpecularMaterial, EmissiveMaterial, TransparentMaterial, PBRMaterial
 from engine.graphics.shader_material import ShaderMaterial
+from engine.graphics.uniform_cache import UniformCache
 from engine.d3.camera import Camera3D
 from engine.d3.light import DirectionalLight3D, PointLight3D
 from engine.types import Color, ColorType
@@ -41,6 +42,53 @@ if TYPE_CHECKING:
     from .scene import Scene3D
 
 
+def _material_signature(mat) -> Tuple:
+    """Hashable summary of everything the fragment shader reads from ``mat``.
+
+    Two materials with equal signatures produce identical pixels, so objects
+    using them can share one instanced draw even though they are separate
+    Material objects.  That distinction matters: Object3D gives every object its
+    own Material instance, so grouping by identity would almost never batch.
+    """
+    cls = type(mat)
+    if issubclass(cls, UnlitMaterial):
+        mat_type = 0
+        extra = ()
+    elif issubclass(cls, SpecularMaterial):
+        mat_type = 2
+        extra = (tuple(mat.specular_vec3), float(mat.shininess))
+    elif issubclass(cls, EmissiveMaterial):
+        mat_type = 3
+        extra = (float(mat.intensity),)
+    elif issubclass(cls, PBRMaterial):
+        mat_type = 4
+        extra = ()
+    else:
+        mat_type = 1
+        extra = ()
+
+    return (
+        mat_type,
+        mat.color_vec4_tuple,
+        float(getattr(mat, 'metallic', 0.0)),
+        float(getattr(mat, 'roughness', 0.5)),
+        float(getattr(mat, 'ao', 1.0)),
+        extra,
+    )
+
+
+def _f32_bytes(arr) -> bytes:
+    """Bytes of ``arr`` as contiguous float32, without copying when it already is.
+
+    Matrices coming out of Transform are already float32 and contiguous, so this
+    is a no-op guard rather than the per-object ``astype()`` allocation it
+    replaces — but it keeps the upload correct if a camera hands back float64.
+    """
+    if arr.dtype != np.float32 or not arr.flags['C_CONTIGUOUS']:
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+    return arr.tobytes()
+
+
 @dataclass
 class MeshGPU:
     key: object
@@ -52,6 +100,7 @@ class MeshGPU:
     instance_capacity: int = 0
     instanced_vao: Optional['moderngl.VertexArray'] = None
     shadow_vao: Optional['moderngl.VertexArray'] = None  # VAO for shadow pass
+    shadow_instanced_vao: Optional['moderngl.VertexArray'] = None
 
 
 @dataclass
@@ -135,6 +184,16 @@ class Window3D(WindowBase):
 
         # GPU caches / batches
         self._mesh_cache = {}
+        # Per-frame draw accounting; replaced at the top of every _render().
+        # Defined here so a subclass that overrides _render() cannot trip over
+        # a missing attribute.
+        self._frame_stats: Dict[str, float] = {
+            'total': 0, 'visible': 0, 'culled': 0,
+            'instanced_objs': 0, 'instanced_batches': 0, 'single_objs': 0,
+            'static_batches': 0, 'cpu_ms': 0.0,
+        }
+        # id(program) -> UniformCache, see _uniforms()
+        self._uniform_caches: Dict[int, UniformCache] = {}
         self._static_batches: List[StaticBatch] = []
         self._static_batches_active = False
 
@@ -1117,6 +1176,15 @@ class Window3D(WindowBase):
         return mesh
 
     def _ensure_mesh(self, obj: Object3D):
+        # Fast path: the object already holds the GPU mesh for its current
+        # geometry.  Both the shadow pass and the colour pass call this for
+        # every object every frame, so skip the key hash + cache lookup.
+        bound = obj._mesh
+        if bound is not None:
+            key = obj._mesh_key
+            if key is not None and bound.key == key:
+                return
+
         mesh = self._get_or_create_mesh(obj)
         if mesh is None:
             obj._mesh = None
@@ -1151,6 +1219,8 @@ class Window3D(WindowBase):
                 mesh.shadow_vao.release()
             if mesh.instanced_vao:
                 mesh.instanced_vao.release()
+            if mesh.shadow_instanced_vao:
+                mesh.shadow_instanced_vao.release()
             if mesh.instance_vbo:
                 mesh.instance_vbo.release()
             mesh.vao.release()
@@ -1249,24 +1319,82 @@ class Window3D(WindowBase):
 
         self._static_batches_active = bool(self._static_batches)
 
-    def _ensure_instanced_vao(self, mesh: MeshGPU, instance_count: int):
-        if instance_count <= 0:
-            return
+    def _ensure_object_texture(self, obj3d) -> Optional['moderngl.Texture']:
+        """Upload this object's texture to the GPU on first use and return it."""
+        tex = getattr(obj3d, '_gl_texture', None)
+        if tex is None:
+            tex_img = (obj3d._texture_image * 255).astype(np.uint8)
+            h, w = tex_img.shape[:2]
+            tex = self._ctx.texture((w, h), 4, tex_img.tobytes())
+            tex.build_mipmaps()
+            obj3d._gl_texture = tex
+        return tex
 
-        if mesh.instance_capacity < instance_count or mesh.instance_vbo is None:
-            mesh.instance_capacity = max(instance_count, mesh.instance_capacity * 2, 16)
-            mesh.instance_vbo = self._ctx.buffer(reserve=mesh.instance_capacity * 64)
-            if mesh.instanced_vao:
-                mesh.instanced_vao.release()
-            mesh.instanced_vao = self._ctx.vertex_array(
-                self._instanced_program,
+    def _ensure_instance_buffer(self, mesh: MeshGPU, instance_count: int):
+        """Grow the per-instance model-matrix buffer to hold ``instance_count``.
+
+        Reallocating invalidates every VAO bound to the old buffer, so the
+        instanced draw VAO and the instanced shadow VAO are both dropped here
+        and rebuilt lazily by their own helpers.
+        """
+        if mesh.instance_capacity >= instance_count and mesh.instance_vbo is not None:
+            return
+        mesh.instance_capacity = max(instance_count, mesh.instance_capacity * 2, 16)
+        if mesh.instance_vbo:
+            mesh.instance_vbo.release()
+        # 16 floats of model matrix per instance.
+        mesh.instance_vbo = self._ctx.buffer(reserve=mesh.instance_capacity * 64)
+        if mesh.instanced_vao:
+            mesh.instanced_vao.release()
+            mesh.instanced_vao = None
+        if mesh.shadow_instanced_vao:
+            mesh.shadow_instanced_vao.release()
+            mesh.shadow_instanced_vao = None
+
+    def _ensure_shadow_instanced_vao(self, mesh: MeshGPU, instance_count: int):
+        """VAO feeding the instanced shadow program: positions + model matrices."""
+        if instance_count <= 0:
+            return None
+        self._ensure_instance_buffer(mesh, instance_count)
+        if mesh.shadow_instanced_vao is None:
+            mesh.shadow_instanced_vao = self._ctx.vertex_array(
+                self._shadow_program_instanced,
                 [
-                    (mesh.vbo, '3f 3f 4f 2f', 'in_position', 'in_normal', 'in_color', 'in_uv'),
+                    # Depth-only: skip the 9 floats of normal/color/uv per vertex.
+                    (mesh.vbo, '3f 36x', 'in_position'),
                     (mesh.instance_vbo, '4f 4f 4f 4f /i',
                      'in_model_0', 'in_model_1', 'in_model_2', 'in_model_3'),
                 ]
             )
-    
+        return mesh.shadow_instanced_vao
+
+    def _ensure_instanced_vao(self, mesh: MeshGPU, instance_count: int):
+        if instance_count <= 0:
+            return
+
+        self._ensure_instance_buffer(mesh, instance_count)
+
+        if mesh.instanced_vao is None:
+            program = self._instanced_program
+            # Pad over any vertex attribute this program dropped, exactly as the
+            # non-instanced VAO builder does, so the VBO stride still lines up.
+            fmt_parts, attr_names = [], []
+            for fmt, name in (('3f', 'in_position'), ('3f', 'in_normal'),
+                              ('4f', 'in_color'), ('2f', 'in_uv')):
+                if name in program:
+                    fmt_parts.append(fmt)
+                    attr_names.append(name)
+                else:
+                    fmt_parts.append(f'{int(fmt[0])}x4')
+            mesh.instanced_vao = self._ctx.vertex_array(
+                program,
+                [
+                    (mesh.vbo, ' '.join(fmt_parts), *attr_names),
+                    (mesh.instance_vbo, '4f 4f 4f 4f /i',
+                     'in_model_0', 'in_model_1', 'in_model_2', 'in_model_3'),
+                ]
+            )
+
     # =========================================================================
     # Scene management
     # =========================================================================
@@ -1987,9 +2115,10 @@ class Window3D(WindowBase):
         shadow_map.begin()
         
         # Set light space matrix uniform
-        self._shadow_program['light_space_matrix'].write(
-            light_space_matrix.astype(np.float32).tobytes()
-        )
+        lsm_bytes = _f32_bytes(light_space_matrix)
+        self._shadow_program['light_space_matrix'].write(lsm_bytes)
+        if 'light_space_matrix' in self._shadow_program_instanced:
+            self._shadow_program_instanced['light_space_matrix'].write(lsm_bytes)
         # Directional: use automatic depth
         if 'u_point_shadow' in self._shadow_program:
             self._shadow_program['u_point_shadow'].value = 0
@@ -2034,9 +2163,10 @@ class Window3D(WindowBase):
             
             # Set light space matrix for this face
             vp_matrix = shadow_map.get_view_projection_matrix(face_idx)
-            self._shadow_program['light_space_matrix'].write(
-                vp_matrix.astype(np.float32).tobytes()
-            )
+            vp_bytes = _f32_bytes(vp_matrix)
+            self._shadow_program['light_space_matrix'].write(vp_bytes)
+            if 'light_space_matrix' in self._shadow_program_instanced:
+                self._shadow_program_instanced['light_space_matrix'].write(vp_bytes)
             # Point light: write linear depth for correct sampling
             if 'u_point_shadow' in self._shadow_program:
                 self._shadow_program['u_point_shadow'].value = 1
@@ -2065,21 +2195,63 @@ class Window3D(WindowBase):
         shadow_map.end()
     
     def _render_shadow_casters(self, objects: List[GameObject]):
-        """Render all shadow-casting objects to the current shadow map."""
+        """Render all shadow-casting objects to the current shadow map.
+
+        The shadow pass is depth-only, so objects only need to agree on their
+        mesh to share a draw — a far looser grouping than the colour pass, and
+        it runs once per shadow-casting light (six times for a point light).
+        Batching here therefore saves more draw calls than anywhere else.
+        """
+        casters = []
         for obj in objects:
-            obj3d = obj.get_component(Object3D)
+            obj3d = obj._object3d
+            if obj3d is None:
+                obj3d = obj.get_component(Object3D)
             if not obj3d or not obj3d._visible:
                 continue
             # Check cast_shadows attribute (use getattr for safety)
             if not getattr(obj3d, 'cast_shadows', True):
                 continue
-            
             # Ensure mesh is loaded
             self._ensure_mesh(obj3d)
-            
-            model = obj.transform.get_model_matrix()
-            self._shadow_program['model'].write(model.astype(np.float32).tobytes())
-            
+            casters.append((obj, obj3d))
+
+        if not casters:
+            return
+
+        leftovers = casters
+        if getattr(self, 'enable_instancing', True):
+            min_batch = max(2, int(getattr(self, 'instancing_min', 2)))
+            groups = {}
+            leftovers = []
+            for obj, obj3d in casters:
+                mesh = obj3d._mesh
+                if mesh is None or mesh.vbo is None:
+                    leftovers.append((obj, obj3d))
+                    continue
+                groups.setdefault(id(mesh), []).append((obj, obj3d, mesh))
+
+            for bucket in groups.values():
+                if len(bucket) < min_batch:
+                    leftovers.extend((o, o3) for o, o3, _m in bucket)
+                    continue
+                mesh = bucket[0][2]
+                count = len(bucket)
+                models = np.empty((count, 4, 4), dtype=np.float32)
+                for i, (obj, _o3, _m) in enumerate(bucket):
+                    models[i] = obj.transform.get_model_matrix()
+                vao = self._ensure_shadow_instanced_vao(mesh, count)
+                mesh.instance_vbo.write(models.tobytes())
+                vao.render(moderngl.TRIANGLES,
+                           vertices=mesh.vertex_count, instances=count)
+
+        if not leftovers:
+            return
+
+        model_uniform = self._shadow_program['model']
+        for obj, obj3d in leftovers:
+            model_uniform.write(_f32_bytes(obj.transform.get_model_matrix()))
+
             mesh = obj3d._mesh
             if mesh is not None:
                 # Create shadow VAO if needed (uses same VBO but only binds position)
@@ -2103,6 +2275,15 @@ class Window3D(WindowBase):
     
     def _render(self):
         """Render the scene with support for multiple cameras and viewports."""
+        # Per-frame draw accounting, surfaced by show_profiler.
+        frame_start = time.perf_counter()
+        self._frame_stats = {
+            'total': 0, 'visible': 0, 'culled': 0,
+            'instanced_objs': 0, 'instanced_batches': 0, 'single_objs': 0,
+            'static_batches': len(self._static_batches),
+            'cpu_ms': 0.0,
+        }
+
         # Use custom screen FBO if set (e.g. for Qt embedding where FBO changes)
         if getattr(self, '_screen_fbo', None):
             self._screen_fbo.use()
@@ -2184,6 +2365,9 @@ class Window3D(WindowBase):
 
         if self._use_pygame_window:
             pygame.display.flip()
+
+        self._frame_stats['cpu_ms'] = (time.perf_counter() - frame_start) * 1000.0
+        self._update_profiler(self._frame_stats)
     
     def _get_cameras_to_render(self) -> List[Camera3D]:
         """Get the list of cameras to render, sorted by priority."""
@@ -2200,6 +2384,21 @@ class Window3D(WindowBase):
         # Fallback to window's default camera
         return [self.camera]
     
+    def _uniforms(self, program) -> 'UniformCache':
+        """Cached uniform accessor for ``program`` (see engine.graphics.uniform_cache).
+
+        ModernGL programs have no ``__contains__``, so testing ``'x' in program``
+        walks every member.  Routing uniform access through these caches turns
+        those scans into dict lookups and drops uniform writes whose value has
+        not changed.
+        """
+        caches = self._uniform_caches
+        cache = caches.get(id(program))
+        if cache is None or cache.program is not program:
+            cache = UniformCache(program)
+            caches[id(program)] = cache
+        return cache
+
     def _render_camera(self, camera: Camera3D):
         """
         Render the scene from a single camera's perspective.
@@ -2264,48 +2463,57 @@ class Window3D(WindowBase):
         
         view = camera.get_view_matrix()
         projection = camera.get_projection_matrix(viewport_aspect)
+        # Combined once per camera instead of once per object: the per-object
+        # MVP then costs a single 4x4 multiply rather than two.
+        view_proj = np.asarray(view, dtype=np.float32) @ np.asarray(projection, dtype=np.float32)
 
         # ------------------------------------------------------------
         # Light uniforms
         # ------------------------------------------------------------
         from .light import PointLight3D
+        # Read the type index directly: get_components() copies its bucket into
+        # a new list for every object in the scene, every frame, and the shader
+        # only consumes the first four lights anyway.
         point_lights = []
         for obj in objects:
-            pls = obj.get_components(PointLight3D)
-            point_lights.extend(pls)
-            
+            bucket = obj._components_by_type.get(PointLight3D)
+            if bucket:
+                point_lights.extend(bucket)
+
         num_pl = min(len(point_lights), 4)
 
         for program in (self._program, self._instanced_program):
+            # Dict-backed uniform lookup; `name in program` would scan every member.
+            prog_u = self._uniforms(program)
             program['view_pos'].value = tuple(camera.position)
             # Defaults required by improved forward shader
-            if 'normal_matrix' in program:
+            if prog_u.has('normal_matrix'):
                 program['normal_matrix'].write(np.eye(3, dtype=np.float32).tobytes())
-            if 'metallic' in program:
+            if prog_u.has('metallic'):
                 program['metallic'].value = 0.0
-            if 'roughness' in program:
+            if prog_u.has('roughness'):
                 program['roughness'].value = 0.5
-            if 'ao' in program:
+            if prog_u.has('ao'):
                 program['ao'].value = 1.0
-            if 'use_normal_map' in program:
+            if prog_u.has('use_normal_map'):
                 program['use_normal_map'].value = False
-            if 'use_mra_map' in program:
+            if prog_u.has('use_mra_map'):
                 program['use_mra_map'].value = False
-            if 'normal_scale' in program:
+            if prog_u.has('normal_scale'):
                 program['normal_scale'].value = 1.0
-            if 'output_hdr' in program:
+            if prog_u.has('output_hdr'):
                 program['output_hdr'].value = False
-            if 'fog_enabled' in program:
+            if prog_u.has('fog_enabled'):
                 program['fog_enabled'].value = bool(getattr(self, 'fog_enabled', False))
-            if 'fog_color' in program:
+            if prog_u.has('fog_color'):
                 program['fog_color'].value = tuple(getattr(self, 'fog_color', (0.55, 0.65, 0.78))[:3])
-            if 'fog_density' in program:
+            if prog_u.has('fog_density'):
                 program['fog_density'].value = float(getattr(self, 'fog_density', 0.015))
-            if 'fog_start' in program:
+            if prog_u.has('fog_start'):
                 program['fog_start'].value = float(getattr(self, 'fog_start', 20.0))
-            if 'fog_end' in program:
+            if prog_u.has('fog_end'):
                 program['fog_end'].value = float(getattr(self, 'fog_end', 120.0))
-            if 'fog_mode' in program:
+            if prog_u.has('fog_mode'):
                 program['fog_mode'].value = int(getattr(self, 'fog_mode', 0))
             if light:
                 # Multiply by intensity so the intensity property actually works
@@ -2322,7 +2530,7 @@ class Window3D(WindowBase):
                 program['light_color'].value = (0.0, 0.0, 0.0)
                 program['ambient'].value = 0.0
             
-            if 'num_point_lights' in program:
+            if prog_u.has('num_point_lights'):
                 program['num_point_lights'].value = num_pl
                 
                 if num_pl > 0:
@@ -2345,17 +2553,17 @@ class Window3D(WindowBase):
                             int_vals.append(0.0)
                             range_vals.append(0.0)
                     
-                    if 'point_light_positions' in program:
+                    if prog_u.has('point_light_positions'):
                         program['point_light_positions'].write(np.array(pos_vals, dtype='f4').tobytes())
-                    if 'point_light_colors' in program:
+                    if prog_u.has('point_light_colors'):
                         program['point_light_colors'].write(np.array(col_vals, dtype='f4').tobytes())
-                    if 'point_light_intensities' in program:
+                    if prog_u.has('point_light_intensities'):
                         program['point_light_intensities'].write(np.array(int_vals, dtype='f4').tobytes())
-                    if 'point_light_ranges' in program:
+                    if prog_u.has('point_light_ranges'):
                         program['point_light_ranges'].write(np.array(range_vals, dtype='f4').tobytes())
                     
                     # Map each point light index to its shadow slot (-1 = no shadow)
-                    if 'point_light_shadow_slot' in program and shadows_active:
+                    if prog_u.has('point_light_shadow_slot') and shadows_active:
                         shadow_slots = [-1, -1, -1, -1]
                         for i in range(num_pl):
                             pl = point_lights[i]
@@ -2364,14 +2572,14 @@ class Window3D(WindowBase):
                                     shadow_slots[i] = j
                                     break
                         program['point_light_shadow_slot'].write(np.array(shadow_slots, dtype='i4').tobytes())
-                    elif 'point_light_shadow_slot' in program:
+                    elif prog_u.has('point_light_shadow_slot'):
                         program['point_light_shadow_slot'].write(np.array([-1, -1, -1, -1], dtype='i4').tobytes())
             
             # Shadow uniforms - multi-light support
-            if 'shadows_enabled' in program:
+            if prog_u.has('shadows_enabled'):
                 program['shadows_enabled'].value = shadows_active
             
-            if 'num_shadow_lights' in program:
+            if prog_u.has('num_shadow_lights'):
                 program['num_shadow_lights'].value = len(shadow_lights) if shadows_active else 0
             
             # Set shadow light parameters (individual uniforms for GLSL 330 compatibility)
@@ -2416,27 +2624,29 @@ class Window3D(WindowBase):
                     bias_name = f'shadow_bias{i}'
                     far_name = f'shadow_far{i}'
                     
-                    if type_name in program:
+                    if prog_u.has(type_name):
                         program[type_name].value = light_types[i]
-                    if pos_name in program:
+                    if prog_u.has(pos_name):
                         program[pos_name].value = tuple(light_positions[i])
-                    if dir_name in program:
+                    if prog_u.has(dir_name):
                         program[dir_name].value = tuple(light_dirs[i])
-                    if bias_name in program:
+                    if prog_u.has(bias_name):
                         program[bias_name].value = light_biases[i]
                     nb_name = f'shadow_normal_bias{i}'
-                    if nb_name in program:
+                    if prog_u.has(nb_name):
                         program[nb_name].value = light_normal_biases[i]
-                    if far_name in program:
+                    if prog_u.has(far_name):
                         program[far_name].value = light_fars[i]
                 
                 # Light space matrices are still an array (mat4[4])
-                if 'light_space_matrices' in program:
+                if prog_u.has('light_space_matrices'):
                     program['light_space_matrices'].write(np.array(lsm_data, dtype='f4').tobytes())
             
-            if 'receive_shadows' in program:
+            if prog_u.has('receive_shadows'):
                 program['receive_shadows'].value = True  # default; per-object override in draw
 
+        prog_u = self._uniforms(self._program)
+        inst_u = self._uniforms(self._instanced_program)
         # Bind shadow map textures
         if shadows_active:
             # Track which texture units are used for which light index
@@ -2458,9 +2668,9 @@ class Window3D(WindowBase):
                     if shadow_map and dir_idx < 4:
                         shadow_map.use(location=dir_shadow_units[dir_idx])
                         sampler_name = f'shadow_map{dir_idx}'
-                        if sampler_name in self._program:
+                        if prog_u.has(sampler_name):
                             self._program[sampler_name].value = dir_shadow_units[dir_idx]
-                        if sampler_name in self._instanced_program:
+                        if inst_u.has(sampler_name):
                             self._instanced_program[sampler_name].value = dir_shadow_units[dir_idx]
                         dir_idx += 1
                 elif isinstance(sl, PointLight3D):
@@ -2473,9 +2683,9 @@ class Window3D(WindowBase):
                                 tex.use(location=units[f])
                         for f in range(6):
                             fname = f'point_shadow_face{f}' if idx == 0 else f'point_shadow_s{idx}_face{f}'
-                            if fname in self._program:
+                            if prog_u.has(fname):
                                 self._program[fname].value = units[f]
-                            if fname in self._instanced_program:
+                            if inst_u.has(fname):
                                 self._instanced_program[fname].value = units[f]
                         point_slots_bound.add(idx)
             
@@ -2486,9 +2696,9 @@ class Window3D(WindowBase):
             for i in range(dir_idx, 4):
                 dummy.use(location=dir_shadow_units[i])
                 sampler_name = f'shadow_map{i}'
-                if sampler_name in self._program:
+                if prog_u.has(sampler_name):
                     self._program[sampler_name].value = dir_shadow_units[i]
-                if sampler_name in self._instanced_program:
+                if inst_u.has(sampler_name):
                     self._instanced_program[sampler_name].value = dir_shadow_units[i]
             
             # Bind dummy textures for point shadow slots without a bound point light
@@ -2498,9 +2708,9 @@ class Window3D(WindowBase):
                     for f in range(6):
                         dummy_cubemap.use(location=units[f])
                         fname = f'point_shadow_face{f}' if slot == 0 else f'point_shadow_s{slot}_face{f}'
-                        if fname in self._program:
+                        if prog_u.has(fname):
                             self._program[fname].value = units[f]
-                        if fname in self._instanced_program:
+                        if inst_u.has(fname):
                             self._instanced_program[fname].value = units[f]
         else:
             # When shadows are disabled, bind dummy textures
@@ -2510,9 +2720,9 @@ class Window3D(WindowBase):
             for i in range(4):
                 dummy.use(location=5 + i)
                 dir_sampler = f'shadow_map{i}'
-                if dir_sampler in self._program:
+                if prog_u.has(dir_sampler):
                     self._program[dir_sampler].value = 5 + i
-                if dir_sampler in self._instanced_program:
+                if inst_u.has(dir_sampler):
                     self._instanced_program[dir_sampler].value = 5 + i
             
             # Bind dummies for all per-slot point shadow face samplers
@@ -2527,9 +2737,9 @@ class Window3D(WindowBase):
                 for f in range(6):
                     dummy_cubemap.use(location=units[f])
                     fname = f'point_shadow_face{f}' if slot == 0 else f'point_shadow_s{slot}_face{f}'
-                    if fname in self._program:
+                    if prog_u.has(fname):
                         self._program[fname].value = units[f]
-                    if fname in self._instanced_program:
+                    if inst_u.has(fname):
                         self._instanced_program[fname].value = units[f]
 
         # ------------------------------------------------------------
@@ -2550,14 +2760,36 @@ class Window3D(WindowBase):
                 frustum_planes = None
                 do_cull = False
 
-        # Collect visible candidates first, then batch-cull spheres
+        # Collect visible candidates first, then batch-cull spheres.
+        # RenderLayer is an enum.Flag, so `mask & layer` builds a new Flag per
+        # object per frame.  Comparing the underlying ints is equivalent and
+        # much cheaper; anything that is not int-backed keeps the enum path.
+        render_mask = getattr(camera, 'render_mask', None)
+        mask_int = getattr(render_mask, 'value', render_mask)
+        if not isinstance(mask_int, int):
+            mask_int = None
+
         candidates = []  # (obj, obj3d)
         for obj in objects:
-            obj3d = obj.get_component(Object3D)
+            # _object3d is the cached ref maintained by add_component; it only
+            # covers the exact Object3D class, so subclasses still need lookup.
+            obj3d = obj._object3d
+            if obj3d is None:
+                obj3d = obj.get_component(Object3D)
             if not obj3d or not obj3d._visible:
                 continue
-            if hasattr(camera, 'render_mask') and hasattr(obj, 'render_layer'):
-                if not (camera.render_mask & obj.render_layer):
+            if mask_int is not None:
+                layer = getattr(obj, 'render_layer', None)
+                if layer is not None:
+                    layer_int = getattr(layer, 'value', layer)
+                    if isinstance(layer_int, int):
+                        if not (mask_int & layer_int):
+                            continue
+                    elif not (render_mask & layer):
+                        continue
+            elif render_mask is not None:
+                layer = getattr(obj, 'render_layer', None)
+                if layer is not None and not (render_mask & layer):
                     continue
             candidates.append((obj, obj3d))
 
@@ -2582,9 +2814,14 @@ class Window3D(WindowBase):
             except Exception:
                 visible_mask = None
 
+        stats = self._frame_stats
+        stats['total'] += len(objects)
+
         for i, (obj, obj3d) in enumerate(candidates):
             if visible_mask is not None and not bool(visible_mask[i]):
+                stats['culled'] += 1
                 continue
+            stats['visible'] += 1
 
             self._ensure_mesh(obj3d)
 
@@ -2592,7 +2829,7 @@ class Window3D(WindowBase):
             is_transparent = False
             if isinstance(obj3d.material, TransparentMaterial) or obj3d.material.alpha < 0.99:
                 is_transparent = True
-            elif len(obj3d.material.color_vec4) == 4 and obj3d.material.color_vec4[3] < 0.99:
+            elif len(rgba := obj3d.material.color_vec4) == 4 and rgba[3] < 0.99:
                 is_transparent = True
 
             if is_transparent:
@@ -2600,10 +2837,149 @@ class Window3D(WindowBase):
             else:
                 opaque_objects.append((obj, obj3d))
 
+        # Group opaque objects by material so the draw loop can skip material
+        # uniform uploads within each run.  Opaque geometry is depth-tested, so
+        # reordering it is visually identical.  (Transparent objects must keep
+        # their back-to-front order and are sorted separately below.)
+        if len(opaque_objects) > 1:
+            opaque_objects.sort(key=lambda item: id(item[1].material))
+
         # Sort transparent objects back-to-front
         if transparent_objects:
             cam_pos = camera.position
             transparent_objects.sort(key=lambda item: -np.linalg.norm(item[0].transform.position - cam_pos))
+
+        # ------------------------------------------------------------
+        # GPU instancing for opaque objects
+        # ------------------------------------------------------------
+        def draw_instanced(obj_list):
+            """Draw runs of identical mesh+material objects in one call each.
+
+            Returns the objects that were not eligible, for the regular path.
+
+            The instanced vertex shader reads each model matrix from a vertex
+            attribute, so a thousand crates become one draw call and one buffer
+            upload instead of a thousand Python-side uniform rounds.
+
+            Matrix convention: GLSL reads a mat4 column-major and builds
+            ``mat4(c0..c3)`` from columns, so writing the engine's row-vector
+            model matrix in C order makes the shader see its transpose — which
+            is exactly what ``projection * view * model * v`` needs to match the
+            row-vector ``v * mvp`` the non-instanced path uses.
+            """
+            if not getattr(self, 'enable_instancing', True):
+                return obj_list
+            if getattr(self, 'instancing_auto', True) and \
+                    len(obj_list) < getattr(self, 'instancing_auto_min_objects', 8):
+                return obj_list
+
+            min_batch = max(2, int(getattr(self, 'instancing_min', 2)))
+
+            groups = {}
+            leftovers = []
+            for go, obj3d in obj_list:
+                mesh = obj3d._mesh
+                mat = obj3d.material
+                # Custom-shader objects have their own program; objects without
+                # a cached MeshGPU have no shared VBO to instance against.
+                if mesh is None or mesh.vbo is None or isinstance(mat, ShaderMaterial):
+                    leftovers.append((go, obj3d))
+                    continue
+                tex_key = 0
+                if getattr(obj3d, '_uses_texture', False):
+                    tex = self._ensure_object_texture(obj3d)
+                    if tex is None:
+                        leftovers.append((go, obj3d))
+                        continue
+                    tex_key = id(tex)
+                # Everything the fragment shader reads per object must match
+                # within a group, since it comes from shared uniforms.  Grouping
+                # on material *content* (not identity) is what lets separately
+                # created but identical-looking materials share a draw.
+                try:
+                    mat_sig = _material_signature(mat)
+                except Exception:
+                    leftovers.append((go, obj3d))
+                    continue
+                key = (id(mesh), mat_sig, tex_key,
+                       bool(getattr(obj3d, 'receive_shadows', True)))
+                bucket = groups.get(key)
+                if bucket is None:
+                    groups[key] = [(go, obj3d)]
+                else:
+                    bucket.append((go, obj3d))
+
+            batches = [g for g in groups.values() if len(g) >= min_batch]
+            if not batches:
+                return obj_list
+
+            for g in groups.values():
+                if len(g) < min_batch:
+                    leftovers.extend(g)
+
+            program = self._instanced_program
+            inst_u = self._uniforms(program)
+            inst_u.reset()
+            # view/projection are separate uniforms here (the model matrix is
+            # per-instance), unlike the combined mvp of the standard program.
+            inst_u.write('view', _f32_bytes(view))
+            inst_u.write('projection', _f32_bytes(projection))
+            inst_u.set('use_normal_map', False)
+            inst_u.set('use_mra_map', False)
+            inst_u.set('output_hdr', False)
+            inst_u.set('fog_enabled', bool(getattr(self, 'fog_enabled', False)))
+
+            self._frame_stats['instanced_batches'] += len(batches)
+            self._frame_stats['instanced_objs'] += sum(len(b) for b in batches)
+
+            for batch in batches:
+                _, first = batch[0]
+                mesh = first._mesh
+                mat = first.material
+                count = len(batch)
+
+                models = np.empty((count, 4, 4), dtype=np.float32)
+                for i, (go, _o) in enumerate(batch):
+                    models[i] = go.transform.get_model_matrix()
+
+                self._ensure_instanced_vao(mesh, count)
+                mesh.instance_vbo.write(models.tobytes())
+
+                if getattr(first, '_uses_texture', False):
+                    first._gl_texture.use(location=0)
+                    inst_u.set('tex', 0)
+                    inst_u.set('use_texture', True)
+                else:
+                    inst_u.set('use_texture', False)
+
+                if isinstance(mat, UnlitMaterial):
+                    inst_u.set('material_type', 0)
+                elif isinstance(mat, SpecularMaterial):
+                    inst_u.set('material_type', 2)
+                    inst_u.set('specular_color', tuple(mat.specular_vec3))
+                    inst_u.set('shininess', float(mat.shininess))
+                elif isinstance(mat, EmissiveMaterial):
+                    inst_u.set('material_type', 3)
+                    inst_u.set('emissive_intensity', float(mat.intensity))
+                elif isinstance(mat, PBRMaterial):
+                    inst_u.set('material_type', 4)
+                else:
+                    inst_u.set('material_type', 1)
+
+                inst_u.set('base_color', mat.color_vec4_tuple)
+                inst_u.set('metallic', float(getattr(mat, 'metallic', 0.0)))
+                inst_u.set('roughness', float(getattr(mat, 'roughness', 0.5)))
+                inst_u.set('ao', float(getattr(mat, 'ao', 1.0)))
+                inst_u.set('receive_shadows',
+                           bool(getattr(first, 'receive_shadows', True)))
+
+                mesh.instanced_vao.render(
+                    moderngl.TRIANGLES,
+                    vertices=mesh.vertex_count,
+                    instances=count,
+                )
+
+            return leftovers
 
         # ------------------------------------------------------------
         # Draw Helper
@@ -2613,10 +2989,26 @@ class Window3D(WindowBase):
             # restore the standard program when switching back.
             active_custom_program = None
 
+            # The skybox pass and the per-camera setup above write this program
+            # directly, so start from "nothing known" before trusting the cache.
+            prog_u = self._uniforms(self._program)
+            prog_u.reset()
+
+            # These do not vary by object or material, so upload them once for
+            # the whole pass rather than testing them 500 times.
+            prog_u.set('use_normal_map', False)
+            prog_u.set('use_mra_map', False)
+            prog_u.set('output_hdr', False)
+            prog_u.set('fog_enabled', bool(getattr(self, 'fog_enabled', False)))
+
+            # Material state is sticky in GL: consecutive objects sharing a
+            # material need no re-upload at all.
+            last_mat = None
+
             for go, obj3d in obj_list:
                 mesh = obj3d._mesh
                 model = go.transform.get_model_matrix()
-                mvp = model @ view @ projection
+                mvp = model @ view_proj
 
                 mat = obj3d.material
 
@@ -2667,69 +3059,50 @@ class Window3D(WindowBase):
                     # If compilation failed, fall through to standard path
 
                 # ── Standard material path ─────────────────────────
-                self._program['mvp'].write(mvp.astype(np.float32).tobytes())
-                self._program['model'].write(model.astype(np.float32).tobytes())
-                if 'normal_matrix' in self._program:
-                    m3 = np.array(model[:3, :3], dtype=np.float32)
-                    try:
-                        nmat = np.linalg.inv(m3).T
-                    except np.linalg.LinAlgError:
-                        nmat = m3
-                    self._program['normal_matrix'].write(nmat.astype(np.float32).tobytes())
+                # mvp/model genuinely differ per object, so these always upload.
+                # Everything below goes through prog_u, which skips the write
+                # when the value is unchanged since the last object — in a scene
+                # sharing one material that removes almost every uniform call.
+                prog_u.write('mvp', _f32_bytes(mvp))
+                prog_u.write('model', _f32_bytes(model))
+                if prog_u.has('normal_matrix'):
+                    prog_u.write('normal_matrix', _f32_bytes(go.transform.get_normal_matrix()))
 
                 use_texture = False
                 if getattr(obj3d, "_uses_texture", False):
-                    if not hasattr(obj3d, "_gl_texture"):
-                        tex_img = (obj3d._texture_image * 255).astype(np.uint8)
-                        h, w = tex_img.shape[:2]
-                        tex = self._ctx.texture((w, h), 4, tex_img.tobytes())
-                        tex.build_mipmaps()
-                        obj3d._gl_texture = tex
-
-                    obj3d._gl_texture.use(location=0)
-                    self._program['tex'].value = 0
+                    self._ensure_object_texture(obj3d).use(location=0)
+                    prog_u.set('tex', 0)
                     use_texture = True
 
-                self._program['use_texture'].value = use_texture
+                prog_u.set('use_texture', use_texture)
 
-                # Material uniforms
-                if isinstance(mat, UnlitMaterial):
-                    self._program['material_type'].value = 0
-                elif isinstance(mat, SpecularMaterial):
-                    self._program['material_type'].value = 2
-                    self._program['specular_color'].value = tuple(mat.specular_vec3)
-                    self._program['shininess'].value = float(mat.shininess)
-                elif isinstance(mat, EmissiveMaterial):
-                    self._program['material_type'].value = 3
-                    self._program['emissive_intensity'].value = float(mat.intensity)
-                elif isinstance(mat, PBRMaterial):
-                    self._program['material_type'].value = 4
-                elif isinstance(mat, (LitMaterial, TransparentMaterial)):
-                    self._program['material_type'].value = 1
-                else:
-                    self._program['material_type'].value = 1
+                # Material uniforms — identical for a run of objects sharing a
+                # material, and the draw list is sorted to make such runs long.
+                if mat is not last_mat:
+                    last_mat = mat
+                    if isinstance(mat, UnlitMaterial):
+                        prog_u.set('material_type', 0)
+                    elif isinstance(mat, SpecularMaterial):
+                        prog_u.set('material_type', 2)
+                        prog_u.set('specular_color', tuple(mat.specular_vec3))
+                        prog_u.set('shininess', float(mat.shininess))
+                    elif isinstance(mat, EmissiveMaterial):
+                        prog_u.set('material_type', 3)
+                        prog_u.set('emissive_intensity', float(mat.intensity))
+                    elif isinstance(mat, PBRMaterial):
+                        prog_u.set('material_type', 4)
+                    elif isinstance(mat, (LitMaterial, TransparentMaterial)):
+                        prog_u.set('material_type', 1)
+                    else:
+                        prog_u.set('material_type', 1)
 
-                rgba = tuple(mat.color_vec4)
-                self._program['base_color'].value = rgba
-
-                if 'metallic' in self._program:
-                    self._program['metallic'].value = float(getattr(mat, 'metallic', 0.0))
-                if 'roughness' in self._program:
-                    self._program['roughness'].value = float(getattr(mat, 'roughness', 0.5))
-                if 'ao' in self._program:
-                    self._program['ao'].value = float(getattr(mat, 'ao', 1.0))
-                if 'use_normal_map' in self._program:
-                    self._program['use_normal_map'].value = False
-                if 'use_mra_map' in self._program:
-                    self._program['use_mra_map'].value = False
-                if 'output_hdr' in self._program:
-                    self._program['output_hdr'].value = False
-                if 'fog_enabled' in self._program:
-                    self._program['fog_enabled'].value = bool(getattr(self, 'fog_enabled', False))
+                    prog_u.set('base_color', mat.color_vec4_tuple)
+                    prog_u.set('metallic', float(getattr(mat, 'metallic', 0.0)))
+                    prog_u.set('roughness', float(getattr(mat, 'roughness', 0.5)))
+                    prog_u.set('ao', float(getattr(mat, 'ao', 1.0)))
 
                 # Per-object receive_shadows support for realistic per-mesh control
-                if 'receive_shadows' in self._program:
-                    self._program['receive_shadows'].value = getattr(obj3d, 'receive_shadows', True)
+                prog_u.set('receive_shadows', bool(getattr(obj3d, 'receive_shadows', True)))
 
                 if mesh is not None:
                     vao = mesh.vao
@@ -2753,7 +3126,11 @@ class Window3D(WindowBase):
         # Draw Opaque (Depth Write ON)
         # ------------------------------------------------------------
         self._ctx.depth_mask = True
-        draw_objects(opaque_objects)
+        # Instanced batches first; whatever could not be batched falls through
+        # to the per-object path unchanged.
+        remaining = draw_instanced(opaque_objects)
+        self._frame_stats['single_objs'] += len(remaining) + len(transparent_objects)
+        draw_objects(remaining)
 
         # ------------------------------------------------------------
         # Lightweight ParticleSystem (instanced unit cubes — no GameObjects)
@@ -2835,7 +3212,8 @@ class Window3D(WindowBase):
                 )
                 vao = self._particle_vao
 
-            self._particle_inst_vbo.write(data.tobytes())
+            # moderngl takes the array directly; tobytes() would copy it again.
+            self._particle_inst_vbo.write(data)
             vao.render(moderngl.TRIANGLES, vertices=self._particle_cube_count, instances=n)
     
     def _apply_clear_flags(self, camera: Camera3D, vp_x: int, vp_y: int, vp_w: int, vp_h: int):

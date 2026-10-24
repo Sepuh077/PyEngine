@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 
 
 class Object3D(Component):
+    # Class-level default so the cache is safe to read on instances built by
+    # deserialization paths that bypass __init__.
+    _bounds_cache = None
+
     def __init__(
         self,
         filename: Optional[str] = None,
@@ -30,6 +34,8 @@ class Object3D(Component):
         self._local_min = None
         self._local_max = None
         self._local_radius = None
+        # (transform version, local radius, center, radius) — see get_world_bounding_sphere
+        self._bounds_cache = None
 
         # Geometry source tracking (for serialization)
         self._source_type = "none"  # none | file | primitive
@@ -346,11 +352,40 @@ class Object3D(Component):
         go = self.game_object
         if go is None or go.transform is None:
             return np.zeros(3, dtype=np.float32), 1.0
-        pos = np.asarray(go.transform.world_position, dtype=np.float32).reshape(3)
-        scale = np.asarray(go.transform.world_scale, dtype=np.float32).reshape(3)
-        max_s = float(np.max(np.abs(scale))) if scale.size else 1.0
+
+        # Culling asks every visible object for this every frame, so cache it
+        # against the transform's version counter: a static object computes it
+        # once, a moving one once per move.
+        transform = go.transform
+        version = getattr(transform, '_version', None)
+        cached = self._bounds_cache
+        if (
+            cached is not None
+            and version is not None
+            and cached[0] == version
+            and cached[1] is self._local_radius
+        ):
+            return cached[2], cached[3]
+
+        # Built from plain tuples: np.asarray() on a Vector3 goes through the
+        # sequence protocol, and np.max(np.abs(...)) on three numbers costs far
+        # more than max()/abs() do.  This runs for every visible object on every
+        # frame it moves, so the constant factor matters.
+        try:
+            px, py, pz = transform.world_position.to_tuple()
+            sx, sy, sz = transform.world_scale.to_tuple()
+            max_s = max(abs(sx), abs(sy), abs(sz))
+            pos = np.array((px, py, pz), dtype=np.float32)
+        except AttributeError:
+            # Not a Vector3 (plain sequence / ndarray): fall back to numpy.
+            pos = np.asarray(transform.world_position, dtype=np.float32).reshape(3)
+            scale = np.asarray(transform.world_scale, dtype=np.float32).reshape(3)
+            max_s = float(np.max(np.abs(scale))) if scale.size else 1.0
+
         r = float(self._local_radius) if self._local_radius is not None else 1.0
-        return pos, r * max_s * 1.05  # small pad for non-uniform scale / rotation
+        radius = r * max_s * 1.05  # small pad for non-uniform scale / rotation
+        self._bounds_cache = (version, self._local_radius, pos, radius)
+        return pos, radius
 
     # GPU helper for moderngl rendering
     def _get_flattened_geometry(self):

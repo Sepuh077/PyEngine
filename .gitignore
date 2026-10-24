@@ -46,3 +46,6 @@ Scenes/
 /test.py
 /test_*.py
 !tests/
+
+# Local virtualenv
+.venv/

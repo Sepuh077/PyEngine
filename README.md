@@ -491,11 +491,39 @@ compiles from ``.pyx`` when a C compiler is available.
 
 - Prefer GPU path (ModernGL) over software drawing for many objects.
 - Cython speeds up math, transforms, collision, game loop, particles when built.
-- **Instancing + frustum culling** are on by default for larger scenes (`enable_instancing`, `enable_culling`, auto thresholds). Call `build_static_batches()` after placing static rigidbodies.
+- **GPU instancing** is on by default (`enable_instancing`, `instancing_min`,
+  `instancing_auto_min_objects`). Opaque objects that share a mesh and have
+  matching material properties are drawn in a single call, and the shadow pass
+  batches by mesh alone. Grouping is by material *content*, not identity, so
+  objects created separately still batch as long as they look the same — give
+  objects the same colour and material settings to get long batches. Custom
+  `ShaderMaterial` objects and transparent objects use the per-object path.
+- **Frustum culling** is on by default (`enable_culling`, auto thresholds).
+  Call `build_static_batches()` after placing static rigidbodies.
+- `show_profiler = True` reports live counts as
+  `objs visible/total culled N inst <objects>x<batches> single N static N <cpu>ms`,
+  which is the quickest way to confirm your scene is actually batching.
+- **Particles** (2D and 3D lightweight emitters) keep their state in NumPy
+  arrays rather than one object per particle, so a frame costs a handful of
+  whole-array operations regardless of particle count — tens of thousands of
+  particles fit comfortably in a frame budget. `ParticleSystem.max_particles`
+  sizes the pool up front; emitting reuses slots from a free list.
+  `size_over_lifetime` / `color_over_lifetime` / `velocity_over_lifetime` are
+  evaluated for every live particle in a single call when the curve accepts a
+  NumPy array (most arithmetic lambdas do). A curve that cannot — one that
+  branches on `t` or calls `math.*` — still works, just per particle, so write
+  curves with array-friendly arithmetic (`np.sin(t)`, not `math.sin(t)`) when
+  emitting a lot of particles.
+- Benchmarks live in `benchmarks/`:
+  `bench_frame.py` (draw submission), `bench_update.py` (scripts + transforms),
+  `bench_particles.py` (particle simulate + pack, 2D and 3D),
+  `verify_instancing.py` (checks the instanced path is pixel-identical to the
+  per-object path), `verify_particles.py` (checks the pooled particle system
+  reproduces the previous implementation), and `compare_baseline.sh`
+  (measures against git HEAD).
 - **Shadows:** default directional map is 2048²; point lights cull casters by range. Soft 5×5 PCF + normal bias.
 - **Materials:** `LitMaterial` / `PBRMaterial` use GGX lighting with optional `normal_map`, `mra_map` (metal/rough/AO), `metallic`, `roughness`. `SpecularMaterial` is Blinn-Phong.
 - **Post-process** (default on): HDR target → optional SSAO/bloom → ACES tonemap + gamma + FXAA. Toggles: `post_process_enabled`, `bloom_enabled`, `ssao_enabled`, `fxaa_enabled`, `exposure`, `fog_enabled`.
-- Profiler: `show_profiler = True` shows culled/instanced/static counts.
 - Scripts: only override the lifecycle methods you need.
 
 ---

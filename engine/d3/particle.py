@@ -14,26 +14,25 @@ try:
     if not CYTHON_ENABLED:
         raise ImportError("Cython disabled via PYENGINE_PURE_PYTHON=1")
     from engine.cython.cy_particles import (
-        update_particles_fast as _cy_update_particles,
         update_particles_full as _cy_update_particles_full,
     )
     _USE_CYTHON = True
 except (ImportError, ModuleNotFoundError):
     _USE_CYTHON = False
 
-# Lightweight 3D helpers (may be missing until Cython is rebuilt)
-try:
-    from engine.cython import CYTHON_ENABLED as _cy_en2
-    if not _cy_en2:
-        raise ImportError("Cython disabled")
-    from engine.cython.cy_particles import (
-        update_particles_3d_light_fast as _cy_update_light_fast,
-        update_particles_3d_light_full as _cy_update_light_full,
-        pack_particles_3d_render_data as _cy_pack_render_data,
-    )
-    _USE_CYTHON_LIGHT = True
-except (ImportError, ModuleNotFoundError):
-    _USE_CYTHON_LIGHT = False
+# The lightweight path no longer needs Cython: its state is stored as NumPy
+# arrays and stepped with whole-array operations (see engine.particle_pool).
+# The Cython helpers remain in cy_particles for the GameObject-backed pool.
+from engine.particle_curves import (
+    eval_color_curve as _eval_color_curve,
+    eval_scalar_curve as _eval_scalar_curve,
+    eval_velocity_curve as _eval_velocity_curve,
+)
+from engine.particle_pool import (
+    LightParticlePool as _LightParticlePool,
+    LightParticleSequence as _LightParticleSequence,
+    LightParticleView as _LightParticleView,
+)
 from engine.types import Color, ColorType, Vector3
 from engine.gameobject import GameObject
 from engine.d3.object3d import create_cube, Object3D
@@ -67,37 +66,17 @@ class Particle:
         self.active = False
 
 
-class Particle3DLight:
-    """Lightweight 3D particle – no GameObject overhead.
+class Particle3DLight(_LightParticleView):
+    """Lightweight 3D particle - no GameObject overhead.
 
-    Uses plain float slots instead of wrapping a full GameObject.
-    Orders of magnitude faster for large particle counts because it
-    avoids component lookup, transform hierarchy, and GC pressure.
+    State lives in the emitter's structure-of-arrays pool (see
+    ``engine.d3.particle_pool``); this is a live view onto one row of it, so
+    reads and writes go straight to the arrays and a reference held across an
+    update reflects the simulated values.  Constructing one with no arguments
+    still yields a standalone particle with its own single-row pool.
     """
-    __slots__ = (
-        "px", "py", "pz",       # position
-        "vx", "vy", "vz",       # velocity
-        "life", "age",
-        "size",
-        "r", "g", "b", "a",     # colour
-        "active",
-    )
 
-    def __init__(self) -> None:
-        self.px = 0.0
-        self.py = 0.0
-        self.pz = 0.0
-        self.vx = 0.0
-        self.vy = 0.0
-        self.vz = 0.0
-        self.life = 1.0
-        self.age = 0.0
-        self.size = 1.0
-        self.r = 1.0
-        self.g = 1.0
-        self.b = 1.0
-        self.a = 1.0
-        self.active = False
+    __slots__ = ()
 
 
 class ParticleShape:
@@ -347,7 +326,7 @@ class ParticleSystem(Component):
         self.use_lightweight = bool(use_lightweight)
 
         self._particles: List[Particle] = []
-        self._light_particles: List[Particle3DLight] = []
+        self._light_pool: Optional[_LightParticlePool] = None
         self._container = None
         self._playing = False
         self._elapsed = 0.0
@@ -364,6 +343,26 @@ class ParticleSystem(Component):
     @position.setter
     def position(self, value):
         self._position = Vector3(value)
+
+    @property
+    def _light_particles(self) -> _LightParticleSequence:
+        """List-like view of the lightweight pool.
+
+        Kept for compatibility: particle state is stored as NumPy arrays, and
+        this hands out live per-particle views only when something iterates or
+        indexes it.  Assigning an empty list clears the pool.
+        """
+        return _LightParticleSequence(self._light_pool)
+
+    @_light_particles.setter
+    def _light_particles(self, value) -> None:
+        if not value:
+            self._light_pool = None
+            return
+        raise TypeError(
+            "_light_particles is backed by a NumPy pool; assign [] to clear it "
+            "or call _build_lightweight_pool() to allocate."
+        )
 
     @property
     def is_playing(self) -> bool:
@@ -522,10 +521,10 @@ class ParticleSystem(Component):
         return bool(self._particles)
 
     def _build_lightweight_pool(self) -> None:
-        """Pre-allocate lightweight particles (no GameObjects)."""
-        if self._light_particles:
+        """Pre-allocate the lightweight particle arrays (no GameObjects)."""
+        if self._light_pool is not None and self._light_pool.capacity == self.max_particles:
             return
-        self._light_particles = [Particle3DLight() for _ in range(self.max_particles)]
+        self._light_pool = _LightParticlePool(self.max_particles, dims=3, view_cls=Particle3DLight)
 
     def _build_pool(self) -> None:
         if self._container is None:
@@ -619,8 +618,10 @@ class ParticleSystem(Component):
         self._playing = False
         if clear_particles:
             if self.use_lightweight:
-                for p in self._light_particles:
-                    p.active = False
+                if self._light_pool is not None:
+                    # Whole-pool reset: clearing via the per-particle views
+                    # would rebuild the free stack once per particle.
+                    self._light_pool.release_all()
             else:
                 for particle in self._particles:
                     if particle.active:
@@ -641,13 +642,9 @@ class ParticleSystem(Component):
         if count <= 0:
             return
         if self.use_lightweight:
-            if not self._light_particles:
+            if self._light_pool is None:
                 self._build_lightweight_pool()
-            for _ in range(count):
-                p = self._get_inactive_light()
-                if p is None:
-                    break
-                self._activate_light(p)
+            self._spawn_light(count)
         else:
             if not self._ensure_pool():
                 return  # Host not in a scene yet; play/update will retry
@@ -855,70 +852,138 @@ class ParticleSystem(Component):
     # Lightweight particle helpers (no GameObjects, pure data)
     # =====================================================================
 
-    def _get_inactive_light(self) -> Optional[Particle3DLight]:
-        for p in self._light_particles:
-            if not p.active:
-                return p
-        return None
+    def _base_color_rgba(self) -> Tuple[float, float, float, float]:
+        """Spawn colour as normalised RGBA, from ``self.color`` or white."""
+        if self.color is None:
+            return (1.0, 1.0, 1.0, 1.0)
+        c = np.asarray(self.color, dtype=np.float32)
+        if c.size and float(c.max()) > 1.0:
+            c = c / 255.0
+        if c.size >= 4:
+            return (float(c[0]), float(c[1]), float(c[2]), float(c[3]))
+        return (float(c[0]), float(c[1]), float(c[2]), 1.0)
 
-    def _activate_light(self, p: Particle3DLight) -> None:
-        p.active = True
-        p.age = 0.0
-        p.life = self.particle_life
+    def _spawn_light(self, count: int) -> np.ndarray:
+        """Activate up to ``count`` pooled particles. Returns their indices.
+
+        Slots come off the pool's free stack, so this is O(count) rather than
+        the old O(pool x count) scan for an inactive particle.  The spawn shape
+        is still queried per particle because shapes are user code returning a
+        random position/direction pair.
+        """
+        pool = self._light_pool
+        if pool is None or count <= 0:
+            return np.empty(0, dtype=np.int32)
+
+        idx = pool.acquire(count)
+        n = idx.size
+        if n == 0:
+            return idx
 
         shape = self.shape if isinstance(self.shape, ParticleShape) else SphereShape()
-        spawn_pos, spawn_dir = shape.get_spawn_pos_and_dir(self._position, self._rng)
-        p.px = float(spawn_pos.x)
-        p.py = float(spawn_pos.y)
-        p.pz = float(spawn_pos.z)
-        p.vx = float(spawn_dir.x) * self.speed
-        p.vy = float(spawn_dir.y) * self.speed
-        p.vz = float(spawn_dir.z) * self.speed
-        p.size = self.size
+        rng = self._rng
+        speed = self.speed
 
-        if self.color is not None:
-            c = np.array(self.color, dtype=np.float32)
-            if c.max() > 1.0:
-                c /= 255.0
-            if len(c) >= 4:
-                p.r, p.g, p.b, p.a = float(c[0]), float(c[1]), float(c[2]), float(c[3])
-            else:
-                p.r, p.g, p.b, p.a = float(c[0]), float(c[1]), float(c[2]), 1.0
-        else:
-            p.r, p.g, p.b, p.a = 1.0, 1.0, 1.0, 1.0
+        positions = np.empty((n, 3), dtype=np.float32)
+        velocities = np.empty((n, 3), dtype=np.float32)
+        for i in range(n):
+            spawn_pos, spawn_dir = shape.get_spawn_pos_and_dir(self._position, rng)
+            positions[i, 0] = spawn_pos.x
+            positions[i, 1] = spawn_pos.y
+            positions[i, 2] = spawn_pos.z
+            velocities[i, 0] = spawn_dir.x
+            velocities[i, 1] = spawn_dir.y
+            velocities[i, 2] = spawn_dir.z
+        velocities *= speed
+
+        pool.pos[idx] = positions
+        pool.vel[idx] = velocities
+        pool.age[idx] = 0.0
+        pool.life[idx] = self.particle_life
+        pool.size[idx] = self.size
+        pool.color[idx] = self._base_color_rgba()
+
+        # Curves are sampled at t=0 so a particle looks right on its first frame.
+        zeros = np.zeros(n, dtype=np.float32)
 
         if self.size_over_lifetime is not None:
-            p.size = float(self.size_over_lifetime(0.0))
-        if self.color_over_lifetime is not None:
-            c0 = self.color_over_lifetime(0.0)
-            cn = np.array(c0, dtype=np.float32)
-            if cn.max() > 1.0:
-                cn /= 255.0
-            if len(cn) >= 4:
-                p.r, p.g, p.b, p.a = float(cn[0]), float(cn[1]), float(cn[2]), float(cn[3])
+            sizes = _eval_scalar_curve(self.size_over_lifetime, zeros)
+            if sizes is None:
+                s0 = float(self.size_over_lifetime(0.0))
+                pool.size[idx] = s0
             else:
-                p.r, p.g, p.b, p.a = float(cn[0]), float(cn[1]), float(cn[2]), 1.0
+                pool.size[idx] = sizes
+
+        if self.color_over_lifetime is not None:
+            cols = _eval_color_curve(self.color_over_lifetime, zeros)
+            if cols is None:
+                cols = self._scalar_color_at(0.0)
+            pool.color[idx] = cols
 
         if self.velocity_over_lifetime is not None:
-            vel_value = self.velocity_over_lifetime(0.0)
-            if isinstance(vel_value, (float, int, np.floating, np.integer)):
-                import math
-                mag = math.sqrt(p.vx**2 + p.vy**2 + p.vz**2)
-                if mag > 1e-6:
-                    scale = float(vel_value) / mag
-                    p.vx *= scale
-                    p.vy *= scale
-                    p.vz *= scale
-            else:
-                p.vx = float(vel_value[0]) if hasattr(vel_value, '__getitem__') else float(vel_value.x)
-                p.vy = float(vel_value[1]) if hasattr(vel_value, '__getitem__') else float(vel_value.y)
-                p.vz = float(vel_value[2]) if hasattr(vel_value, '__getitem__') else float(vel_value.z)
+            self._apply_velocity_curve(idx, zeros)
+
+        return idx
+
+    def _scalar_color_at(self, t: float) -> Tuple[float, float, float, float]:
+        """Evaluate a colour curve at one ratio, normalising 0-255 values."""
+        c = np.asarray(self.color_over_lifetime(t), dtype=np.float32)
+        if c.size and float(c[:3].max()) > 1.0:
+            c = c.copy()
+            c[:3] /= 255.0
+            if c.size >= 4 and c[3] > 1.0:
+                c[3] /= 255.0
+        if c.size >= 4:
+            return (float(c[0]), float(c[1]), float(c[2]), float(c[3]))
+        return (float(c[0]), float(c[1]), float(c[2]), 1.0)
+
+    def _apply_velocity_curve(self, idx: np.ndarray, ratios: np.ndarray) -> None:
+        """Apply velocity_over_lifetime to the given particles.
+
+        A scalar curve sets the speed while keeping each particle's direction;
+        a vector curve replaces the velocity outright.  Matches the
+        per-particle path exactly.
+        """
+        pool = self._light_pool
+        result = _eval_velocity_curve(self.velocity_over_lifetime, ratios)
+
+        if result is None:
+            # Not vectorizable: evaluate once per particle, as before.
+            for row, t in zip(self._rows(idx, pool), ratios):
+                value = self.velocity_over_lifetime(float(t))
+                if isinstance(value, (float, int, np.floating, np.integer)):
+                    v = pool.vel[row]
+                    mag = float(np.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
+                    if mag > 1e-6:
+                        pool.vel[row] = v * (float(value) / mag)
+                elif hasattr(value, '__getitem__'):
+                    pool.vel[row] = (float(value[0]), float(value[1]), float(value[2]))
+                else:
+                    pool.vel[row] = (float(value.x), float(value.y), float(value.z))
+            return
+
+        kind, data = result
+        if kind == 'vector':
+            pool.vel[idx] = data
+            return
+
+        vel = pool.vel[idx]
+        mag = np.sqrt((vel * vel).sum(axis=1))
+        safe = mag > 1e-6
+        if safe.any():
+            scale = np.zeros_like(mag)
+            np.divide(data, mag, out=scale, where=safe)
+            vel[safe] *= scale[safe, None]
+            pool.vel[idx] = vel
+
 
     def _update_lightweight(self, delta_time: float) -> None:
-        """Tick all lightweight particles (no GameObject overhead)."""
-        import math
+        """Tick all lightweight particles (no GameObject overhead).
 
-        if not self._light_particles:
+        Everything here is whole-array work on the pool, so the per-frame cost
+        is set by NumPy rather than by the particle count in Python.
+        """
+        if self._light_pool is None:
             self._build_lightweight_pool()
 
         if self._playing:
@@ -941,149 +1006,144 @@ class ParticleSystem(Component):
                         count = self._rng.randint(0, max(burst.count, 0))
                     self.emit(count)
 
-        grav_y = -9.81 * self.gravity_scale
+        pool = self._light_pool
+        if pool is None or pool.capacity == 0:
+            return
+
+        active = pool.active
+        n_live = int(active.sum())
+        if n_live == 0:
+            return
+
+        age = pool.age
+        life = pool.life
+        vel = pool.vel
+        pos = pool.pos
+
+        # When the pool is saturated (the steady state for a looping emitter)
+        # every particle is live, so plain contiguous array maths beats masking
+        # or gathering by index.
+        all_live = n_live == pool.capacity
+
+        # Age first, then retire, so a particle never takes a step after death.
+        if all_live:
+            age += delta_time
+        else:
+            np.add(age, delta_time, out=age, where=active)
+
+        expired_mask = active & (age >= life)
+        if expired_mask.any():
+            pool.release(np.flatnonzero(expired_mask))
+            n_live = int(active.sum())
+            if n_live == 0:
+                return
+            all_live = n_live == pool.capacity
+
+        grav_dt = -9.81 * self.gravity_scale * delta_time
+        if all_live:
+            if grav_dt:
+                vel[:, 1] += grav_dt
+            pos += vel * delta_time
+        else:
+            if grav_dt:
+                np.add(vel[:, 1], grav_dt, out=vel[:, 1], where=active)
+            np.add(pos, vel * delta_time, out=pos, where=active[:, None])
+
         has_vel_curve = self.velocity_over_lifetime is not None
         has_size_curve = self.size_over_lifetime is not None
         has_color_curve = self.color_over_lifetime is not None
-
-        if _USE_CYTHON_LIGHT and self._light_particles:
-            if has_vel_curve or has_size_curve or has_color_curve:
-                expired, active_ratios = _cy_update_light_full(
-                    self._light_particles, delta_time, grav_y,
-                    has_vel_curve, has_size_curve, has_color_curve,
-                )
-                for idx in expired:
-                    self._light_particles[idx].active = False
-                for idx, life_ratio in active_ratios:
-                    p = self._light_particles[idx]
-                    if has_vel_curve:
-                        vel_value = self.velocity_over_lifetime(life_ratio)
-                        if isinstance(vel_value, (float, int, np.floating, np.integer)):
-                            mag = math.sqrt(p.vx**2 + p.vy**2 + p.vz**2)
-                            if mag > 1e-6:
-                                scale = float(vel_value) / mag
-                                p.vx *= scale
-                                p.vy *= scale
-                                p.vz *= scale
-                        else:
-                            p.vx = float(vel_value[0]) if hasattr(vel_value, '__getitem__') else float(vel_value.x)
-                            p.vy = float(vel_value[1]) if hasattr(vel_value, '__getitem__') else float(vel_value.y)
-                            p.vz = float(vel_value[2]) if hasattr(vel_value, '__getitem__') else float(vel_value.z)
-                    if has_size_curve:
-                        p.size = float(self.size_over_lifetime(life_ratio))
-                    if has_color_curve:
-                        c = self.color_over_lifetime(life_ratio)
-                        r = float(c[0]); g = float(c[1]); b = float(c[2])
-                        a = float(c[3]) if len(c) >= 4 else 1.0
-                        if r > 1.0 or g > 1.0 or b > 1.0 or a > 1.0:
-                            r /= 255.0; g /= 255.0; b /= 255.0
-                            if a > 1.0:
-                                a /= 255.0
-                        p.r, p.g, p.b, p.a = r, g, b, a
-            else:
-                expired = _cy_update_light_fast(self._light_particles, delta_time, grav_y)
-                for idx in expired:
-                    self._light_particles[idx].active = False
+        if not (has_vel_curve or has_size_curve or has_color_curve):
             return
 
-        # Pure-Python fallback (still much faster than GameObject particles)
-        gdt = grav_y * delta_time
-        for p in self._light_particles:
-            if not p.active:
-                continue
+        # Curves are only defined for live particles, so these do work on an
+        # index list rather than the whole pool.
+        live = slice(None) if all_live else np.flatnonzero(active)
+        if all_live:
+            ratios = age / np.maximum(life, 1e-6)
+        else:
+            ratios = age[live] / np.maximum(life[live], 1e-6)
 
-            p.age += delta_time
-            if p.age >= p.life:
-                p.active = False
-                continue
+        if has_vel_curve:
+            self._apply_velocity_curve(live, ratios)
 
-            p.vy += gdt
-            p.px += p.vx * delta_time
-            p.py += p.vy * delta_time
-            p.pz += p.vz * delta_time
+        if has_size_curve:
+            sizes = _eval_scalar_curve(self.size_over_lifetime, ratios)
+            if sizes is None:
+                curve = self.size_over_lifetime
+                size_arr = pool.size
+                for row, t in zip(self._rows(live, pool), ratios):
+                    size_arr[row] = float(curve(float(t)))
+            else:
+                pool.size[live] = sizes
 
-            if not (has_vel_curve or has_size_curve or has_color_curve):
-                continue
+        if has_color_curve:
+            cols = _eval_color_curve(self.color_over_lifetime, ratios)
+            if cols is None:
+                color_arr = pool.color
+                for row, t in zip(self._rows(live, pool), ratios):
+                    color_arr[row] = self._scalar_color_at(float(t))
+            else:
+                pool.color[live] = cols
 
-            life_ratio = p.age / max(p.life, 1e-6)
-
-            if has_vel_curve:
-                vel_value = self.velocity_over_lifetime(life_ratio)
-                if isinstance(vel_value, (float, int, np.floating, np.integer)):
-                    mag = math.sqrt(p.vx**2 + p.vy**2 + p.vz**2)
-                    if mag > 1e-6:
-                        scale = float(vel_value) / mag
-                        p.vx *= scale
-                        p.vy *= scale
-                        p.vz *= scale
-                else:
-                    p.vx = float(vel_value[0]) if hasattr(vel_value, '__getitem__') else float(vel_value.x)
-                    p.vy = float(vel_value[1]) if hasattr(vel_value, '__getitem__') else float(vel_value.y)
-                    p.vz = float(vel_value[2]) if hasattr(vel_value, '__getitem__') else float(vel_value.z)
-
-            if has_size_curve:
-                p.size = float(self.size_over_lifetime(life_ratio))
-            if has_color_curve:
-                c = self.color_over_lifetime(life_ratio)
-                # Avoid numpy allocs in the hot path
-                r = float(c[0]); g = float(c[1]); b = float(c[2])
-                a = float(c[3]) if len(c) >= 4 else 1.0
-                if r > 1.0 or g > 1.0 or b > 1.0 or a > 1.0:
-                    r /= 255.0; g /= 255.0; b /= 255.0
-                    if a > 1.0:
-                        a /= 255.0
-                p.r, p.g, p.b, p.a = r, g, b, a
+    @staticmethod
+    def _rows(live, pool) -> np.ndarray:
+        """Concrete row indices for ``live``, which may be a whole-pool slice."""
+        if isinstance(live, slice):
+            return np.arange(pool.capacity, dtype=np.int32)
+        return live
 
     def get_active_light_particles(self) -> List[Particle3DLight]:
         """Return active lightweight particles for rendering."""
-        return [p for p in self._light_particles if p.active]
+        pool = self._light_pool
+        if pool is None:
+            return []
+        return [pool.view(int(i)) for i in np.flatnonzero(pool.active)]
 
     def get_render_data(self) -> np.ndarray:
         """Build a NumPy array of (px, py, pz, size, r, g, b, a) for all active
         lightweight particles.  Used by Window3D for instanced rendering.
 
         The position is the final world position (local offset + host transform).
+
+        Built by slicing the pool's arrays with the active mask, so packing a
+        full emitter is a few array copies instead of a Python loop.
         """
-        if not self._light_particles:
+        pool = self._light_pool
+        if pool is None or pool.capacity == 0:
             return np.empty((0, 8), dtype=np.float32)
 
-        ox, oy, oz = 0.0, 0.0, 0.0
+        n_live = int(pool.active.sum())
+        if n_live == 0:
+            return np.empty((0, 8), dtype=np.float32)
+
+        offset = None
         if self.is_local and self.game_object is not None:
             wp = self.game_object.transform.world_position
             ox, oy, oz = float(wp.x), float(wp.y), float(wp.z)
+            if ox or oy or oz:
+                offset = (ox, oy, oz)
 
-        if _USE_CYTHON_LIGHT:
-            try:
-                return _cy_pack_render_data(self._light_particles, ox, oy, oz)
-            except Exception:
-                pass
+        data = np.empty((n_live, 8), dtype=np.float32)
+        if n_live == pool.capacity:
+            # Saturated pool: straight copies, no gather.
+            src_pos, src_size, src_col = pool.pos, pool.size, pool.color
+        else:
+            live = np.flatnonzero(pool.active)
+            src_pos = pool.pos[live]
+            src_size = pool.size[live]
+            src_col = pool.color[live]
 
-        # Fast path without intermediate list when few actives expected
-        n = 0
-        for p in self._light_particles:
-            if p.active:
-                n += 1
-        if n == 0:
-            return np.empty((0, 8), dtype=np.float32)
-
-        data = np.empty((n, 8), dtype=np.float32)
-        i = 0
-        for p in self._light_particles:
-            if not p.active:
-                continue
-            data[i, 0] = p.px + ox
-            data[i, 1] = p.py + oy
-            data[i, 2] = p.pz + oz
-            data[i, 3] = p.size
-            data[i, 4] = p.r
-            data[i, 5] = p.g
-            data[i, 6] = p.b
-            data[i, 7] = p.a
-            i += 1
+        # Apply the emitter offset during the copy rather than in a second pass.
+        if offset is None:
+            data[:, 0:3] = src_pos
+        else:
+            np.add(src_pos, offset, out=data[:, 0:3])
+        data[:, 3] = src_size
+        data[:, 4:8] = src_col
         return data
 
     def active_count(self) -> int:
         """Number of currently active particles (lightweight or GameObject pool)."""
         if self.use_lightweight:
-            return sum(1 for p in self._light_particles if p.active)
+            return 0 if self._light_pool is None else int(self._light_pool.active.sum())
         return sum(1 for p in self._particles if p.active)

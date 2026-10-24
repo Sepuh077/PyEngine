@@ -19,6 +19,22 @@ import logging as _logging
 
 _logger = _logging.getLogger("pyengine.cy_gameloop")
 
+# Resolved once on first use instead of re-imported every frame.
+_PARTICLE_SYSTEM_TYPE = None
+_PARTICLE_SYSTEM_LOOKED_UP = False
+
+
+cdef object _particle_system_type():
+    global _PARTICLE_SYSTEM_TYPE, _PARTICLE_SYSTEM_LOOKED_UP
+    if not _PARTICLE_SYSTEM_LOOKED_UP:
+        _PARTICLE_SYSTEM_LOOKED_UP = True
+        try:
+            from engine.d3.particle import ParticleSystem as _PS
+            _PARTICLE_SYSTEM_TYPE = _PS
+        except Exception:
+            _logger.debug("ParticleSystem import failed in cy_update_objects", exc_info=True)
+    return _PARTICLE_SYSTEM_TYPE
+
 
 def cy_update_objects(list objects, double delta_time):
     """Update all GameObjects, skipping those with no scripts, coroutines, animators, rigidbodies or particle systems.
@@ -43,12 +59,7 @@ def cy_update_objects(list objects, double delta_time):
     cdef list scripts
 
     # Import ParticleSystem for explicit update (like we do for RB/Animator)
-    PS = None
-    try:
-        from engine.d3.particle import ParticleSystem as _PS
-        PS = _PS
-    except Exception:
-        _logger.debug("ParticleSystem import failed in cy_update_objects", exc_info=True)
+    PS = _particle_system_type()
 
     n = <Py_ssize_t>len(objects)
     for i in range(n):
@@ -74,12 +85,18 @@ def cy_update_objects(list objects, double delta_time):
         if ps is not None:
             has_ps = True
         elif PS is not None:
-            # Fallback to get_component (for objects added before cache was introduced)
+            # Fallback for objects added before _particle_system was cached.
+            # Read the type index directly: get_component() misses the bucket
+            # and then isinstance-scans every component, for every object,
+            # every frame.  The index is keyed by each class in the component's
+            # MRO, so subclasses are still matched.
             try:
-                ps = obj.get_component(PS)
-                has_ps = ps is not None
+                bucket = obj._components_by_type.get(PS)
+                if bucket:
+                    ps = bucket[0]
+                    has_ps = True
             except Exception:
-                _logger.debug("get_component(ParticleSystem) failed on %r", obj, exc_info=True)
+                _logger.debug("particle system lookup failed on %r", obj, exc_info=True)
 
         # Update objects that have opted-in update scripts, coroutines, Animators,
         # Rigidbodies or ParticleSystems. Empty Script.update is never registered.

@@ -249,13 +249,36 @@ class Window2D(WindowBase):
         self._inst_bytes_per = self._inst_floats_per * 4
         self._inst_capacity = 64
         self._inst_vbo = self._ctx.buffer(reserve=self._inst_capacity * self._inst_bytes_per)
-        self._inst_vao = self._ctx.vertex_array(
-            self._sprite_program_instanced,
+        self._inst_vao = self._make_instanced_vao()
+
+    def _make_instanced_vao(self):
+        """Build the instanced sprite VAO, padding over eliminated attributes.
+
+        The instanced vertex shader builds its model matrix from four vec4
+        attributes but only uses a 2D position, so a GLSL compiler is free to
+        drop ``in_model_2`` (the z column) as dead.  Naming an attribute the
+        linked program does not expose makes vertex_array() raise KeyError, so
+        each missing slot becomes padding and the 21-float instance stride
+        still lines up.
+        """
+        program = self._sprite_program_instanced
+        fmt_parts, attr_names = [], []
+        for fmt, name in (
+            ('4f', 'in_model_0'), ('4f', 'in_model_1'),
+            ('4f', 'in_model_2'), ('4f', 'in_model_3'),
+            ('4f', 'in_inst_color'), ('1f', 'in_inst_flags'),
+        ):
+            if name in program:
+                fmt_parts.append(fmt)
+                attr_names.append(name)
+            else:
+                fmt_parts.append(f'{int(fmt[0])}x4')  # skip, data still in VBO
+        inst_fmt = ' '.join(fmt_parts) + ' /i'
+        return self._ctx.vertex_array(
+            program,
             [
                 (self._quad_vbo, '2f 2f', 'in_position', 'in_texcoord'),
-                (self._inst_vbo, '4f 4f 4f 4f 4f 1f /i',
-                 'in_model_0', 'in_model_1', 'in_model_2', 'in_model_3',
-                 'in_inst_color', 'in_inst_flags'),
+                (self._inst_vbo, inst_fmt, *attr_names),
             ],
         )
 
@@ -585,15 +608,7 @@ class Window2D(WindowBase):
             self._inst_capacity = max(num_objects, self._inst_capacity * 2)
             self._inst_vbo.orphan(self._inst_capacity * self._inst_bytes_per)
             self._inst_vao.release()
-            self._inst_vao = self._ctx.vertex_array(
-                self._sprite_program_instanced,
-                [
-                    (self._quad_vbo, '2f 2f', 'in_position', 'in_texcoord'),
-                    (self._inst_vbo, '4f 4f 4f 4f 4f 1f /i',
-                    'in_model_0', 'in_model_1', 'in_model_2', 'in_model_3',
-                    'in_inst_color', 'in_inst_flags'),
-                ],
-            )
+            self._inst_vao = self._make_instanced_vao()
 
         # Walk through and issue draws using slices of our master array
         current_key = keys[0]
@@ -685,15 +700,7 @@ class Window2D(WindowBase):
                 self._inst_capacity = max(num, self._inst_capacity * 2)
                 self._inst_vbo.orphan(self._inst_capacity * self._inst_bytes_per)
                 self._inst_vao.release()
-                self._inst_vao = self._ctx.vertex_array(
-                    self._sprite_program_instanced,
-                    [
-                        (self._quad_vbo, '2f 2f', 'in_position', 'in_texcoord'),
-                        (self._inst_vbo, '4f 4f 4f 4f 4f 1f /i',
-                         'in_model_0', 'in_model_1', 'in_model_2', 'in_model_3',
-                         'in_inst_color', 'in_inst_flags'),
-                    ],
-                )
+                self._inst_vao = self._make_instanced_vao()
 
             self._inst_vbo.write(inst.tobytes())
             self._sprite_program_instanced['use_texture'].value = False

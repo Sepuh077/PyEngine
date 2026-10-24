@@ -270,23 +270,23 @@ class Scene3D(Scene):
         from engine.graphics.shadow import MAX_SHADOW_LIGHTS
         
         lights = []
-        
-        # First, get directional lights (they're cheaper to render)
-        for obj in self.objects:
-            dl = obj.get_component(DirectionalLight3D)
-            if dl and getattr(dl, 'cast_shadows', False):
-                lights.append(dl)
-                if len(lights) >= MAX_SHADOW_LIGHTS:
-                    return lights
-        
-        # Then, get point lights
-        for obj in self.objects:
-            pl = obj.get_component(PointLight3D)
-            if pl and getattr(pl, 'cast_shadows', False):
-                lights.append(pl)
-                if len(lights) >= MAX_SHADOW_LIGHTS:
-                    return lights
-        
+
+        # Read the per-object type index directly.  This runs once per camera
+        # per frame over every object in the scene, and get_component() costs a
+        # call plus a bucket copy where a dict lookup will do.  The index is
+        # keyed by every class in each component's MRO, so subclasses of the
+        # light types are still found.
+        for component_type in (DirectionalLight3D, PointLight3D):
+            for obj in self.objects:
+                bucket = obj._components_by_type.get(component_type)
+                if not bucket:
+                    continue
+                light = bucket[0]
+                if getattr(light, 'cast_shadows', False):
+                    lights.append(light)
+                    if len(lights) >= MAX_SHADOW_LIGHTS:
+                        return lights
+
         return lights
     
     def get_all_directional_lights(self) -> List[DirectionalLight3D]:

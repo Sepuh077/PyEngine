@@ -461,8 +461,8 @@ def test_particle_system_2d_emit():
         assert abs(mag - 4.0) < 0.5
 
 
-def test_particle_system_2d_update_pure_python():
-    """The pure-Python update path should advance particles correctly."""
+def test_particle_system_2d_update_advances_particles():
+    """The vectorised update path should advance particles correctly."""
     ps = ParticleSystem2D(
         max_particles=10,
         play_on_awake=False,
@@ -475,28 +475,22 @@ def test_particle_system_2d_update_pure_python():
     ps._build_pool()
     ps.emit(3)
 
-    # Force pure-Python path
-    import engine.d2.particle as p2d_mod
-    saved = p2d_mod._USE_CYTHON
-    p2d_mod._USE_CYTHON = False
-    try:
-        Time.delta_time = 0.1
-        for _ in range(3):
-            ps.update()
-        # Particles should have moved
-        for p in ps._particles:
-            if p.active:
-                assert p.age > 0
-    finally:
-        p2d_mod._USE_CYTHON = saved
+    Time.delta_time = 0.1
+    for _ in range(3):
+        ps.update()
+    # Particles should have moved
+    for p in ps._particles:
+        if p.active:
+            assert p.age > 0
 
 
-def test_particle_system_2d_update_cython():
-    """The Cython update path should produce the same result as pure-Python."""
-    import engine.d2.particle as p2d_mod
-    if not p2d_mod._USE_CYTHON:
-        return  # Skip if Cython not available
+def test_particle_system_2d_update_applies_gravity():
+    """Gravity should pull particles downward over successive updates.
 
+    ParticleSystem2D now steps every particle with whole-array NumPy maths, so
+    there is no longer a Cython/pure-Python split to compare; the Cython
+    helpers themselves are still covered directly further down this file.
+    """
     ps = ParticleSystem2D(
         max_particles=10,
         play_on_awake=False,

@@ -169,8 +169,12 @@ class Transform(Component):
         self._world_dirty = True
         self._cached_model = None
         self._cached_rotation = None
+        self._cached_normal_matrix = None
+        # Bumped on every change, so renderers can cache derived data (bounding
+        # spheres, normal matrices) and recompute only when the object moves.
+        self._version = 0
         self._prev_position = Vector3(self._local_position)
-        
+
         # Parent-child relationships
         self._parent: Optional['Transform'] = None
         self._children: List['Transform'] = []
@@ -178,6 +182,8 @@ class Transform(Component):
     def _mark_dirty(self):
         self._transform_dirty = True
         self._world_dirty = True
+        self._cached_normal_matrix = None
+        self._version += 1
         # Mark all children as dirty too
         for child in self._children:
             child._mark_dirty()
@@ -600,19 +606,58 @@ class Transform(Component):
         # extra transpose.  Physics uses column-vector R (world = R @ v),
         # so R_row must be R.T — otherwise meshes appear at −angle relative
         # to colliders (classic ramp slope inversion).
-        S = np.array(
-            [[s_x, 0, 0, 0], [0, s_y, 0, 0], [0, 0, s_z, 0], [0, 0, 0, 1]],
-            dtype=np.float32,
-        )
-        R4 = np.eye(4, dtype=np.float32)
-        R4[:3, :3] = R.T
-        T = np.array(
-            [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [tx, ty, tz, 1]],
-            dtype=np.float32,
-        )
-        self._cached_model = S @ R4 @ T
+        #
+        # S, R_row and T have enough structure that the product is written out
+        # directly: S scales the rows of R_row, and T only contributes the
+        # bottom translation row.  This avoids building three temporary 4x4
+        # matrices and running two matmuls every time an object moves.
+        model = np.zeros((4, 4), dtype=np.float32)
+        r_row = R.T
+        model[0, :3] = r_row[0] * s_x
+        model[1, :3] = r_row[1] * s_y
+        model[2, :3] = r_row[2] * s_z
+        model[3, 0] = tx
+        model[3, 1] = ty
+        model[3, 2] = tz
+        model[3, 3] = 1.0
+
+        self._cached_model = model
+        self._cached_normal_matrix = None
         self._transform_dirty = False
         return self._cached_model
+
+    def get_normal_matrix(self) -> np.ndarray:
+        """3x3 normal matrix for this transform: ``inv(M[:3, :3]).T``.
+
+        Computed in closed form instead of inverting per draw.  With the engine's
+        row-vector model matrix the upper 3x3 is ``S @ R_row``, so
+
+            inv(S @ R_row).T == diag(1/s) @ R_row
+
+        which is just each row of ``R_row`` divided by that axis' scale.  The
+        result is cached until the transform changes, so a static object pays
+        for this once rather than once per frame.
+        """
+        nmat = self._cached_normal_matrix
+        if nmat is not None and not self._transform_dirty:
+            return nmat
+
+        model = self.get_model_matrix()
+        r_row = self._cached_rotation.T  # R_row, as used to build the model matrix
+        s_x, s_y, s_z = self._world_scale.to_tuple()
+
+        if s_x != 0.0 and s_y != 0.0 and s_z != 0.0:
+            nmat = np.empty((3, 3), dtype=np.float32)
+            nmat[0, :] = r_row[0, :] / s_x
+            nmat[1, :] = r_row[1, :] / s_y
+            nmat[2, :] = r_row[2, :] / s_z
+        else:
+            # Degenerate (flattened) scale: no inverse exists, so fall back to
+            # the raw 3x3 exactly as the previous inv()-with-except path did.
+            nmat = np.array(model[:3, :3], dtype=np.float32)
+
+        self._cached_normal_matrix = nmat
+        return nmat
 
     @property
     def rotation_matrix(self) -> np.ndarray:
