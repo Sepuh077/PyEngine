@@ -20,6 +20,8 @@ from .messages import (
     NetworkEvent,
     Snapshot,
     SpawnMessage,
+    decode_input_batch,
+    encode_input_batch,
 )
 from .protocol import (
     DEFAULT_DISCOVERY_PORT,
@@ -469,15 +471,18 @@ class NetworkHost:
             return
         if header.ptype == PacketType.INPUT:
             try:
-                cmd = InputCommand.decode(payload)
+                cmds = decode_input_batch(payload)
             except ValueError:
                 return
-            if cmd.seq > peer.last_input_seq:
+            cmds.sort(key=lambda c: c.seq)
+            for cmd in cmds:
+                if cmd.seq <= peer.last_input_seq:
+                    continue
                 peer.last_input_seq = cmd.seq
-            peer.last_input = cmd
-            self._input_queues.setdefault(cid, []).append(cmd)
-            if self.on_input is not None:
-                self.on_input(cid, cmd)
+                peer.last_input = cmd
+                self._input_queues.setdefault(cid, []).append(cmd)
+                if self.on_input is not None:
+                    self.on_input(cid, cmd)
             return
         if header.ptype == PacketType.EVENT:
             try:
@@ -595,6 +600,8 @@ class NetworkClient:
 
         self._channel: ReliabilityChannel = ReliabilityChannel()
         self._next_input_seq: int = 1
+        self.input_redundancy: int = 4
+        self._unacked_inputs: List[InputCommand] = []
         self._connect_started: float = 0.0
         self._last_heard: float = 0.0
         self._last_ping_sent: float = 0.0
@@ -640,6 +647,7 @@ class NetworkClient:
         self.latest_snapshot = None
         self._channel = ReliabilityChannel()
         self._next_input_seq = 1
+        self._unacked_inputs.clear()
         self._snapshots.clear()
         self._spawns.clear()
         self._despawns.clear()
@@ -673,7 +681,7 @@ class NetworkClient:
             self.on_disconnected(reason)
 
     def send_input(self, cmd: InputCommand) -> InputCommand:
-        """Send an InputCommand to the host (unreliable sequenced)."""
+        """Send an InputCommand bundled with recent unacked inputs for loss resilience."""
         if self.state != ConnectionState.CONNECTED or self.server_address is None:
             return cmd
         if cmd.seq <= 0:
@@ -681,7 +689,13 @@ class NetworkClient:
             self._next_input_seq += 1
         else:
             self._next_input_seq = max(self._next_input_seq, cmd.seq + 1)
-        self._send_unreliable(PacketType.INPUT, cmd.encode(), sequenced=True)
+        self._unacked_inputs.append(cmd)
+        redundancy = max(1, int(self.input_redundancy))
+        if len(self._unacked_inputs) > redundancy:
+            self._unacked_inputs = self._unacked_inputs[-redundancy:]
+        self._send_unreliable(
+            PacketType.INPUT, encode_input_batch(self._unacked_inputs), sequenced=True
+        )
         return cmd
 
     def send_event(
@@ -903,6 +917,9 @@ class NetworkClient:
                 return
             self.server_tick = snap.tick
             self.latest_snapshot = snap
+            if snap.last_acked_input_seq > 0 and self._unacked_inputs:
+                acked = snap.last_acked_input_seq
+                self._unacked_inputs = [c for c in self._unacked_inputs if c.seq > acked]
             self._snapshots.append(snap)
             if self.on_snapshot is not None:
                 self.on_snapshot(snap)

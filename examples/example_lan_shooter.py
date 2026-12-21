@@ -211,7 +211,7 @@ class LanShooterScene(Scene3D):
     ):
         presets = [entry[0] for entry in WEAPON_LOADOUT]
         if with_physics:
-            go = self.add_object(create_shooter(position=position, weapons=presets))
+            go = self.add_object(create_shooter(position=position, weapons=presets, team=0))
             # Give remote-visible body mesh a team color
             mesh = go.get_component(Object3D)
             if mesh is not None:
@@ -296,6 +296,7 @@ class LanShooterScene(Scene3D):
         self.ui.add(self._status_label)
 
     def setup(self) -> None:
+        super().setup()
         self._build_arena()
         self._build_hud()
 
@@ -568,11 +569,39 @@ class LanShooterScene(Scene3D):
                 if self.local_player is not None:
                     nt = self.local_player.get_component(NetworkTransform)
                     if nt is not None:
-                        nt.record_local_input(cmd)
+                        nt.queue_local_input(cmd)
 
         self._jump_queued = False
         self._reload_queued = False
         self._update_hud()
+
+    def on_draw(self) -> None:
+        if self.window is None or self.net is None:
+            return
+        hp_val = 100
+        if self.local_player is not None:
+            hp = self.local_player.get_component(Health)
+            if hp is not None:
+                hp_val = int(round(hp.current))
+        weapon_name = WEAPON_LOADOUT[self._weapon_slot][0]
+        if self.mode == "host" and self.net.host is not None:
+            status = f"HOST :{self.net.host.port} | Players: {self.net.host.player_count}"
+        elif self.net.client is not None:
+            rtt_ms = int(round(self.net.client.rtt * 1000.0))
+            status = (
+                f"CLIENT ({self.net.client.state.value}) | ID: {self.net.client.client_id} "
+                f"| RTT: {rtt_ms} ms"
+            )
+        else:
+            status = "OFFLINE"
+        self.window.draw_text(
+            f"HP: {hp_val}  |  Weapon: {weapon_name}",
+            20, 20, color=(1.0, 1.0, 1.0), font_size=18,
+        )
+        self.window.draw_text(
+            status,
+            20, 44, color=(0.72, 0.88, 1.0), font_size=16,
+        )
 
     def _update_hud(self) -> None:
         if self._hud_label is None or self._status_label is None or self.net is None:

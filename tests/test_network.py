@@ -447,3 +447,166 @@ def test_lan_discovery_localhost():
     finally:
         client.close()
         broadcaster.stop()
+
+
+# ---------------------------------------------------------------------------
+# Redundant input bundling under simulated packet loss
+# ---------------------------------------------------------------------------
+
+
+def test_input_redundancy_preserves_jump_under_simulated_loss():
+    host = NetworkHost()
+    host.start("127.0.0.1", 0, timeout=5.0)
+    client = NetworkClient()
+    received_inputs = []
+    host.on_input = lambda cid, cmd: received_inputs.append(cmd)
+
+    try:
+        client.connect("127.0.0.1", host.port, player_name="Jumper")
+        _pump(host, [client], steps=20)
+        assert client.is_connected
+
+        # Send 2 normal inputs
+        client.send_input(InputCommand(tick=1, move_z=1.0))
+        client.send_input(InputCommand(tick=2, move_z=1.0))
+        _pump(host, [client], steps=10)
+
+        # Force 100% drop on the exact packet carrying the one-shot JUMP tap!
+        client.transport.simulated_loss = 1.0
+        jump_cmd = client.send_input(
+            InputCommand(tick=3, move_z=1.0, buttons=int(InputButtons.JUMP))
+        )
+        assert client.transport.packets_dropped_sim == 1
+        _pump(host, [client], steps=5)
+        assert not any(c.buttons & InputButtons.JUMP for c in received_inputs)
+
+        # Restore link (or moderate 35% loss) and send subsequent non-jump inputs;
+        # redundant input bundling must still deliver the earlier JUMP tap!
+        client.transport.simulated_loss = 0.0
+        client.send_input(InputCommand(tick=4, move_z=1.0, buttons=0))
+        _pump(host, [client], steps=15)
+
+        jumps = [c for c in received_inputs if c.buttons & InputButtons.JUMP]
+        assert len(jumps) == 1
+        assert jumps[0].seq == jump_cmd.seq
+        # Verify strictly increasing sequence order with no duplicates
+        seqs = [c.seq for c in received_inputs]
+        assert seqs == sorted(set(seqs))
+    finally:
+        client.disconnect()
+        host.stop()
+
+
+# ---------------------------------------------------------------------------
+# Prediction reconciliation timing (post-physics late_update recording)
+# ---------------------------------------------------------------------------
+
+
+def test_prediction_late_update_timing_avoids_false_correction():
+    go = GameObject("LocalPlayer")
+    go.transform.position = (0.0, 1.2, 0.0)
+    nt = NetworkTransform(is_authoritative=False, is_local_player=True)
+    go.add_component(nt)
+
+    # Frame 1: on_update queues input BEFORE physics moves the player
+    cmd = InputCommand(seq=1, tick=1, move_z=1.0, dt=1.0 / 60.0)
+    nt.queue_local_input(cmd)
+
+    # Physics / CharacterController3D.fixed_update moves the player to z = -0.25
+    go.transform.position = (0.0, 1.2, -0.25)
+
+    # late_update records the post-physics position for cmd.seq=1
+    nt.late_update()
+
+    # Host acknowledges cmd.seq=1 with the same authoritative position (0.0, 1.2, -0.25)
+    # while client has already predicted ahead to z = -0.50 on frame 2
+    go.transform.position = (0.0, 1.2, -0.50)
+    nt.apply_snapshot(
+        server_time=0.05,
+        state=EntityState(net_id=1, position=(0.0, 1.2, -0.25)),
+        acked_input_seq=1,
+    )
+    # Position must remain untouched at (0.0, 1.2, -0.50) with zero stutter
+    assert math.isclose(go.transform.position[2], -0.50, abs_tol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Combat damage, health replication, and respawn
+# ---------------------------------------------------------------------------
+
+
+def test_combat_damage_health_replication_and_respawn():
+    from engine.d3.health import Health
+    from engine.d3.physics.character import CharacterController3D
+    from engine.d3.scene import Scene3D
+    from engine.d3.weapon import Shooter, create_shooter
+
+    scene = Scene3D()
+    attacker = scene.add_object(create_shooter(position=(0.0, 1.2, 4.0), weapons=("rifle",), team=0))
+    victim = scene.add_object(create_shooter(position=(0.0, 1.2, -2.0), weapons=("rifle",), team=0))
+    attacker_ctrl = attacker.get_component(CharacterController3D)
+    attacker_shooter = attacker.get_component(Shooter)
+    victim_hp = victim.get_component(Health)
+
+    # Aim attacker directly at victim along -Z
+    attacker_ctrl.set_look(0.0, 0.0)
+
+    host_mgr = NetworkManager()
+    client_mgr = NetworkManager()
+    _, port = host_mgr.start_host("127.0.0.1", 0, snapshot_rate=60, enable_discovery=False)
+    victim_nid = host_mgr.register_object(victim, owner_id=1, is_local_player=False, prefab="player")
+
+    client_victim = {}
+
+    def on_spawn(msg: SpawnMessage):
+        go = GameObject(f"Client_{msg.net_id}")
+        go.transform.position = msg.position
+        go.add_component(Health(max_health=100.0, team=0))
+        client_victim[msg.net_id] = go
+        return go
+
+    client_mgr.on_remote_spawn = on_spawn
+
+    try:
+        client_mgr.start_client("127.0.0.1", port, player_name="VictimClient")
+        for _ in range(30):
+            host_mgr.step(0.02)
+            client_mgr.step(0.02)
+            time.sleep(0.002)
+        assert victim_nid in client_victim
+
+        # Fire rifle from attacker at victim; verify damage is applied (team=0 FFA)
+        res = attacker_shooter.fire(held=False)
+        assert res.fired
+        assert victim_hp.current < 100.0
+        damaged_hp = victim_hp.current
+
+        # Pump snapshots and verify reduced health replicates to client
+        for _ in range(25):
+            host_mgr.step(0.02)
+            client_mgr.step(0.02)
+            time.sleep(0.003)
+
+        c_go = client_victim[victim_nid]
+        c_hp = c_go.get_component(Health)
+        assert math.isclose(c_hp.current, damaged_hp, abs_tol=1e-3)
+
+        # Finish off victim and trigger host respawn
+        victim_hp.apply_damage(500.0, source=attacker)
+        assert not victim_hp.is_alive
+        victim_hp.current = victim_hp.max_health
+        victim_hp._alive = True
+        victim.transform.position = (0.0, 1.2, -7.0)
+
+        for _ in range(25):
+            host_mgr.step(0.02)
+            client_mgr.step(0.02)
+            time.sleep(0.003)
+
+        assert math.isclose(c_hp.current, 100.0, abs_tol=1e-3)
+        nt = c_go.get_component(NetworkTransform)
+        assert nt.last_state is not None
+        assert math.isclose(nt.last_state.position[2], -7.0, abs_tol=1e-3)
+    finally:
+        client_mgr.stop()
+        host_mgr.stop()

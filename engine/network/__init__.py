@@ -40,6 +40,8 @@ from .messages import (
     NetworkEvent,
     Snapshot,
     SpawnMessage,
+    decode_input_batch,
+    encode_input_batch,
 )
 from .protocol import (
     DEFAULT_DISCOVERY_PORT,
@@ -82,6 +84,8 @@ __all__ = [
     "seq_diff",
     "InputButtons",
     "InputCommand",
+    "encode_input_batch",
+    "decode_input_batch",
     "EntityState",
     "Snapshot",
     "SpawnMessage",

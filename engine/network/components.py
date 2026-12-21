@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from engine.component import Component, InspectorField, Script
 from engine.component_registry import register_component
@@ -87,6 +87,7 @@ class NetworkTransform(Script):
         self.remote_health: float = 100.0
         self.remote_flags: int = ENTITY_FLAG_ALIVE
         self._time_offset: Optional[float] = None
+        self._pending_local_inputs: List[InputCommand] = []
 
     def capture_state(self) -> EntityState:
         """Read current GameObject transform, look angles, velocity, and health."""
@@ -124,10 +125,22 @@ class NetworkTransform(Script):
         )
 
     def record_local_input(self, cmd: InputCommand) -> None:
-        """Record a predicted local player position for later reconciliation."""
+        """Immediately record the current local player position for *cmd*."""
         if self.game_object is None:
             return
         self.prediction.record(cmd, _vec3_tuple(self.game_object.transform.position))
+
+    def queue_local_input(self, cmd: InputCommand) -> None:
+        """Queue *cmd* so its predicted position is recorded in late_update after physics."""
+        self._pending_local_inputs.append(cmd)
+
+    def late_update(self) -> None:
+        if not self._pending_local_inputs or self.game_object is None:
+            return
+        pos = _vec3_tuple(self.game_object.transform.position)
+        for cmd in self._pending_local_inputs:
+            self.prediction.record(cmd, pos)
+        self._pending_local_inputs.clear()
 
     def apply_snapshot(
         self,

@@ -10,7 +10,7 @@ import json
 import struct
 from dataclasses import dataclass, field
 from enum import IntFlag
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 _INPUT_STRUCT = struct.Struct("!IIffffHbf")  # 31 bytes
 _ENTITY_STRUCT = struct.Struct("!I9ffH")  # 46 bytes
@@ -70,6 +70,48 @@ class InputCommand:
             weapon_slot=slot,
             dt=dt,
         )
+
+
+def encode_input_batch(commands: Sequence[InputCommand]) -> bytes:
+    """Encode 1..255 InputCommands into a compact redundant UDP payload."""
+    if not commands:
+        return b"\x00"
+    capped = commands[-255:]
+    parts = [bytes([len(capped)])]
+    for cmd in capped:
+        parts.append(cmd.encode())
+    return b"".join(parts)
+
+
+def decode_input_batch(data: bytes) -> List[InputCommand]:
+    """Decode either a batched input payload or a legacy single InputCommand."""
+    if not data:
+        raise ValueError("Empty input payload")
+    if len(data) == _INPUT_STRUCT.size:
+        return [InputCommand.decode(data)]
+    count = data[0]
+    expected = 1 + count * _INPUT_STRUCT.size
+    if len(data) < expected:
+        raise ValueError(f"Input batch truncated: got {len(data)} bytes, expected {expected}")
+    out: List[InputCommand] = []
+    offset = 1
+    for _ in range(count):
+        seq, tick, mx, mz, yaw, pitch, buttons, slot, dt = _INPUT_STRUCT.unpack_from(data, offset)
+        out.append(
+            InputCommand(
+                seq=seq,
+                tick=tick,
+                move_x=mx,
+                move_z=mz,
+                yaw=yaw,
+                pitch=pitch,
+                buttons=buttons,
+                weapon_slot=slot,
+                dt=dt,
+            )
+        )
+        offset += _INPUT_STRUCT.size
+    return out
 
 
 @dataclass
