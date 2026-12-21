@@ -611,3 +611,77 @@ class LanShooterScene(Scene3D):
             hp = self.local_player.get_component(Health)
             if hp is not None:
                 hp_val = int(round(hp.current))
+        weapon_name = WEAPON_LOADOUT[self._weapon_slot][0]
+        if self.mode == "host" and self.net.host is not None:
+            status = f"HOST :{self.net.host.port} | Players: {self.net.host.player_count}"
+        elif self.net.client is not None:
+            rtt_ms = int(round(self.net.client.rtt * 1000.0))
+            status = (
+                f"CLIENT ({self.net.client.state.value}) | ID: {self.net.client.client_id} "
+                f"| RTT: {rtt_ms} ms"
+            )
+        else:
+            status = "OFFLINE"
+        self._hud_label.text = f"HP: {hp_val}  |  Weapon: {weapon_name}"
+        self._status_label.text = status
+
+
+def _find_host(discovery_port: int, timeout: float = 1.5) -> Optional[Tuple[str, int]]:
+    """Scan the LAN for a PyEngine host and return its (ip, port), or None."""
+    print(f"Searching for LAN hosts on UDP {discovery_port}...")
+    with LanDiscoveryClient(discovery_port=discovery_port) as scanner:
+        hosts = scanner.discover(timeout=timeout)
+    if not hosts:
+        return None
+    for i, h in enumerate(hosts):
+        print(f"  [{i}] {h.name}  {h.host}:{h.port}  players {h.players}/{h.max_players}  map {h.map_name}")
+    chosen = hosts[0]
+    return chosen.host, chosen.port
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description="PyEngine local (LAN) multiplayer shooter")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--host", action="store_true", help="Host a LAN match (default)")
+    group.add_argument("--join", metavar="IP", help="Join the host at this IP address")
+    group.add_argument("--discover", action="store_true", help="Find a LAN host and join it")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Game UDP port")
+    parser.add_argument("--discovery-port", type=int, default=DEFAULT_DISCOVERY_PORT)
+    parser.add_argument("--name", default="Player", help="Your player name")
+    parser.add_argument("--max-clients", type=int, default=7, help="Host: max remote players")
+    parser.add_argument("--no-discovery", action="store_true", help="Host: don't answer LAN discovery")
+    args = parser.parse_args(argv)
+
+    mode = "host"
+    host_ip = "127.0.0.1"
+    port = args.port
+    if args.join:
+        mode, host_ip = "client", args.join
+    elif args.discover:
+        found = _find_host(args.discovery_port)
+        if found is None:
+            print("No LAN host found. Start one with --host, or join by IP with --join <ip>.")
+            return
+        mode = "client"
+        host_ip, port = found
+        print(f"Joining {host_ip}:{port}")
+
+    print("WASD move | Mouse look | LMB fire | R reload | 1-3 switch | Space jump | C crouch | Esc release cursor")
+    window = Window3D(1024, 640, "PyEngine - LAN Shooter", vsync=False)
+    window.shadows_enabled = False
+    window.show_scene(
+        LanShooterScene(
+            mode=mode,
+            host_ip=host_ip,
+            port=port,
+            discovery_port=args.discovery_port,
+            player_name=args.name,
+            max_clients=args.max_clients,
+            enable_discovery=not args.no_discovery,
+        )
+    )
+    window.run(0)
+
+
+if __name__ == "__main__":
+    main()
