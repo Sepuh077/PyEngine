@@ -160,12 +160,14 @@ class Window2D(WindowBase):
         background_color: ColorType = (0.1, 0.1, 0.15),
         use_pygame_window: bool = True,
         use_pygame_events: bool = True,
+        manage_gc: Optional[bool] = None,
+        gc_debug: bool = False,
     ):
         # WindowBase handles: pygame, moderngl context, overlay shader,
         # 2D HUD surface, timing, input, drawing helpers, main loop.
         # It also calls self._init_gpu() at the end.
         super().__init__(width, height, title, resizable, project_root, auto_load_scriptable_assets, background_color,
-                         use_pygame_window, use_pygame_events)
+                         use_pygame_window, use_pygame_events, manage_gc=manage_gc, gc_debug=gc_debug)
 
         # Default 2D camera (orthographic_size controls viewport/world size like Unity)
         self._camera_go = GameObject("Default Camera")
@@ -347,6 +349,7 @@ class Window2D(WindowBase):
 
         scene.on_show()
         self.start(start_components=start_components)
+        self._on_scene_gc_ready()
 
     # =====================================================================
     # Object management

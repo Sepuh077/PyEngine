@@ -49,6 +49,13 @@ class Scene3D(Scene):
         # Camera setup
         self._cameras: List[Camera3D] = []
         self._main_camera: Optional[Camera3D] = None
+
+        # Light caches (invalidated on object/component add/remove)
+        self._lights_dirty: bool = True
+        self._lights_cached_obj_count: int = -1
+        self._cached_directional_lights: List[DirectionalLight3D] = []
+        self._cached_point_lights: List[PointLight3D] = []
+        self._cached_primary_light: Optional[DirectionalLight3D] = None
         
         # Create default main camera
         cam_obj = GameObject("Main Camera")
@@ -248,64 +255,66 @@ class Scene3D(Scene):
                 if not extras:
                     self.remove_object(go)
 
+    def invalidate_light_cache(self) -> None:
+        """Mark cached light lists dirty so they are rebuilt on next query."""
+        self._lights_dirty = True
+
+    def _ensure_light_cache(self) -> None:
+        if not self._lights_dirty and len(self.objects) == self._lights_cached_obj_count:
+            return
+        dir_lights: List[DirectionalLight3D] = []
+        pt_lights: List[PointLight3D] = []
+        for obj in self.objects:
+            by_type = obj._components_by_type
+            db = by_type.get(DirectionalLight3D)
+            if db:
+                dir_lights.append(db[0])
+            pb = by_type.get(PointLight3D)
+            if pb:
+                pt_lights.extend(pb)
+        self._cached_directional_lights = dir_lights
+        self._cached_point_lights = pt_lights
+        self._cached_primary_light = dir_lights[0] if dir_lights else None
+        self._lights_cached_obj_count = len(self.objects)
+        self._lights_dirty = False
+
+    def _get_point_lights_cached(self) -> List[PointLight3D]:
+        """Internal read-only view of cached point lights (avoids per-frame copy)."""
+        self._ensure_light_cache()
+        return self._cached_point_lights
+
     @property
     def light(self) -> Optional[DirectionalLight3D]:
         """Get the first DirectionalLight3D component in the scene, or None if none exists."""
-        for obj in self.objects:
-            l = obj.get_component(DirectionalLight3D)
-            if l:
-                return l
-        return None
+        self._ensure_light_cache()
+        return self._cached_primary_light
     
     def get_shadow_casting_lights(self) -> List[Light3D]:
-        """
-        Get all lights that cast shadows.
-        
-        Returns directional lights first, then point lights.
-        Limited to MAX_SHADOW_LIGHTS (4) for performance.
-        
-        Returns:
-            List of Light3D objects with cast_shadows=True
-        """
+        """Get all lights that cast shadows (directional first, then point, max 4)."""
         from engine.graphics.shadow import MAX_SHADOW_LIGHTS
-        
-        lights = []
-
-        # Read the per-object type index directly.  This runs once per camera
-        # per frame over every object in the scene, and get_component() costs a
-        # call plus a bucket copy where a dict lookup will do.  The index is
-        # keyed by every class in each component's MRO, so subclasses of the
-        # light types are still found.
-        for component_type in (DirectionalLight3D, PointLight3D):
-            for obj in self.objects:
-                bucket = obj._components_by_type.get(component_type)
-                if not bucket:
-                    continue
-                light = bucket[0]
-                if getattr(light, 'cast_shadows', False):
-                    lights.append(light)
-                    if len(lights) >= MAX_SHADOW_LIGHTS:
-                        return lights
-
+        self._ensure_light_cache()
+        lights: List[Light3D] = []
+        for light in self._cached_directional_lights:
+            if getattr(light, 'cast_shadows', False):
+                lights.append(light)
+                if len(lights) >= MAX_SHADOW_LIGHTS:
+                    return lights
+        for light in self._cached_point_lights:
+            if getattr(light, 'cast_shadows', False):
+                lights.append(light)
+                if len(lights) >= MAX_SHADOW_LIGHTS:
+                    return lights
         return lights
     
     def get_all_directional_lights(self) -> List[DirectionalLight3D]:
         """Get all directional lights in the scene."""
-        lights = []
-        for obj in self.objects:
-            dl = obj.get_component(DirectionalLight3D)
-            if dl:
-                lights.append(dl)
-        return lights
+        self._ensure_light_cache()
+        return list(self._cached_directional_lights)
     
     def get_all_point_lights(self) -> List[PointLight3D]:
         """Get all point lights in the scene."""
-        lights = []
-        for obj in self.objects:
-            pl = obj.get_component(PointLight3D)
-            if pl:
-                lights.append(pl)
-        return lights
+        self._ensure_light_cache()
+        return list(self._cached_point_lights)
     
     # =========================================================================
     # Object management (3D override)
@@ -371,6 +380,7 @@ class Scene3D(Scene):
         
         # Keep the fast updatable container in sync (for large scenes)
         self._register_updatable_if_needed(go)
+        self._lights_dirty = True
         
         return go
     
@@ -437,6 +447,7 @@ class Scene3D(Scene):
         self._unregister_updatable(obj)
         self._unregister_fixed_updatable(obj)
         self._unregister_late_updatable(obj)
+        self._lights_dirty = True
     
     def clear_objects(self):
         """Remove all objects from scene."""
@@ -468,6 +479,7 @@ class Scene3D(Scene):
             self._deferred_add.clear()
         if hasattr(self, '_deferred_destroy'):
             self._deferred_destroy.clear()
+        self._lights_dirty = True
         self._cameras.clear()
         self._main_camera = None
     

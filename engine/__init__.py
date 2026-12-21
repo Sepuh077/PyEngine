@@ -20,6 +20,12 @@ from .scriptable_object import (
     ScriptableObjectMeta,
     SCRIPTABLE_OBJECT_EXT,
 )
+from .gc_control import (
+    GCController,
+    collect_now,
+    freeze_scene,
+    get_gc_stats,
+)
 
 
 __all__ = [
@@ -29,4 +35,5 @@ __all__ = [
     "GameObject", "Transform", "Resources",
     "ScriptableObject", "ScriptableObjectTypeInfo", "ScriptableObjectMeta",
     "SCRIPTABLE_OBJECT_EXT",
+    "GCController", "collect_now", "freeze_scene", "get_gc_stats",
 ]

@@ -207,6 +207,11 @@ class GameObject:
         elif cls_name == "Object3D":
             self._object3d = component
 
+        scene = getattr(self, '_scene', None)
+        if scene is not None:
+            inv = getattr(scene, 'invalidate_light_cache', None)
+            if inv is not None:
+                inv()
         component.on_attach()
         return component
 
@@ -332,6 +337,11 @@ class GameObject:
             get_logger("gameobject").exception("on_detach failed on %r", component)
         component.game_object = None
         self._refresh_updatable_registration()
+        scene = getattr(self, '_scene', None)
+        if scene is not None:
+            inv = getattr(scene, 'invalidate_light_cache', None)
+            if inv is not None:
+                inv()
         return True
 
     def start_coroutine(self, routine: Generator) -> Generator:

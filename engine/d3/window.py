@@ -77,17 +77,21 @@ def _material_signature(mat) -> Tuple:
     )
 
 
-def _f32_bytes(arr) -> bytes:
-    """Bytes of ``arr`` as contiguous float32, without copying when it already is.
+_EYE3_F32 = np.eye(3, dtype=np.float32)
+_EYE4_F32 = np.eye(4, dtype=np.float32)
+_NO_SHADOW_SLOTS_I32 = np.array([-1, -1, -1, -1], dtype=np.int32)
 
-    Matrices coming out of Transform are already float32 and contiguous, so this
-    is a no-op guard rather than the per-object ``astype()`` allocation it
-    replaces — but it keeps the upload correct if a camera hands back float64.
-    """
+
+def _f32_buf(arr) -> np.ndarray:
+    """Contiguous float32 view of arr for zero-copy ModernGL uniform/buffer writes."""
     if arr.dtype != np.float32 or not arr.flags['C_CONTIGUOUS']:
-        arr = np.ascontiguousarray(arr, dtype=np.float32)
-    return arr.tobytes()
+        return np.ascontiguousarray(arr, dtype=np.float32)
+    return arr
 
+
+def _f32_bytes(arr) -> bytes:
+    """Bytes of arr as contiguous float32 (kept for backwards compatibility)."""
+    return _f32_buf(arr).tobytes()
 
 @dataclass
 class MeshGPU:
@@ -170,7 +174,9 @@ class Window3D(WindowBase):
                  vsync: bool = False,
                  background_color: ColorType = (0.1, 0.1, 0.15),
                  use_pygame_window: bool = True,
-                 use_pygame_events: bool = True):
+                 use_pygame_events: bool = True,
+                 manage_gc: Optional[bool] = None,
+                 gc_debug: bool = False):
         # WindowBase handles: pygame, moderngl context, overlay shader,
         # 2D HUD surface, timing, input, drawing helpers, main loop.
         # It also calls self._init_gpu() at the end.
@@ -178,6 +184,7 @@ class Window3D(WindowBase):
             width, height, title, resizable, project_root,
             auto_load_scriptable_assets, background_color,
             use_pygame_window, use_pygame_events, vsync=vsync,
+            manage_gc=manage_gc, gc_debug=gc_debug,
         )
 
         # -- 3D-specific state (shaders compiled in _init_gpu via super) ------
@@ -194,6 +201,12 @@ class Window3D(WindowBase):
         }
         # id(program) -> UniformCache, see _uniforms()
         self._uniform_caches: Dict[int, UniformCache] = {}
+        self._mvp_scratch = np.empty((4, 4), dtype=np.float32)
+        self._pl_pos_buf = np.zeros((4, 3), dtype=np.float32)
+        self._pl_col_buf = np.zeros((4, 3), dtype=np.float32)
+        self._pl_int_buf = np.zeros(4, dtype=np.float32)
+        self._pl_range_buf = np.zeros(4, dtype=np.float32)
+        self._pl_shadow_slot_buf = np.full(4, -1, dtype=np.int32)
         self._static_batches: List[StaticBatch] = []
         self._static_batches_active = False
 
@@ -1429,6 +1442,7 @@ class Window3D(WindowBase):
         
         scene.on_show()
         self.start(start_components=start_components)
+        self._on_scene_gc_ready()
     
     def project_point(self, world_pos: Tuple[float, float, float]) -> Optional[Tuple[float, float, float]]:
         """
@@ -1562,10 +1576,10 @@ class Window3D(WindowBase):
             mvp = view_rot @ np.asarray(projection, dtype=np.float32)
             
             # Set uniforms
-            self._program['mvp'].write(mvp.astype(np.float32).tobytes())
-            self._program['model'].write(np.eye(4, dtype=np.float32).tobytes())
+            self._program['mvp'].write(_f32_buf(mvp))
+            self._program['model'].write(_EYE4_F32)
             if 'normal_matrix' in self._program:
-                self._program['normal_matrix'].write(np.eye(3, dtype=np.float32).tobytes())
+                self._program['normal_matrix'].write(_EYE3_F32)
             self._program['use_texture'].value = True
             self._program['material_type'].value = 0  # Unlit
             self._program['base_color'].value = (1.0, 1.0, 1.0, 1.0)
@@ -1671,10 +1685,10 @@ class Window3D(WindowBase):
             view_rot = self._skybox_view_matrix(view)
             mvp = view_rot @ np.asarray(projection, dtype=np.float32)
 
-            self._program["mvp"].write(mvp.astype(np.float32).tobytes())
-            self._program["model"].write(np.eye(4, dtype=np.float32).tobytes())
+            self._program["mvp"].write(_f32_buf(mvp))
+            self._program["model"].write(_EYE4_F32)
             if "normal_matrix" in self._program:
-                self._program["normal_matrix"].write(np.eye(3, dtype=np.float32).tobytes())
+                self._program["normal_matrix"].write(_EYE3_F32)
             self._program["use_texture"].value = False
             self._program["material_type"].value = 0  # Unlit
             self._program["base_color"].value = (1.0, 1.0, 1.0, 1.0)
@@ -1955,7 +1969,7 @@ class Window3D(WindowBase):
                 continue
 
             mvp = model @ view @ proj
-            self._collider_program['mvp'].write(mvp.astype(np.float32).tobytes())
+            self._collider_program['mvp'].write(_f32_buf(mvp))
             vao.render(moderngl.LINES)
 
         self._ctx.depth_mask = True
@@ -2115,7 +2129,7 @@ class Window3D(WindowBase):
         shadow_map.begin()
         
         # Set light space matrix uniform
-        lsm_bytes = _f32_bytes(light_space_matrix)
+        lsm_bytes = _f32_buf(light_space_matrix)
         self._shadow_program['light_space_matrix'].write(lsm_bytes)
         if 'light_space_matrix' in self._shadow_program_instanced:
             self._shadow_program_instanced['light_space_matrix'].write(lsm_bytes)
@@ -2163,7 +2177,7 @@ class Window3D(WindowBase):
             
             # Set light space matrix for this face
             vp_matrix = shadow_map.get_view_projection_matrix(face_idx)
-            vp_bytes = _f32_bytes(vp_matrix)
+            vp_bytes = _f32_buf(vp_matrix)
             self._shadow_program['light_space_matrix'].write(vp_bytes)
             if 'light_space_matrix' in self._shadow_program_instanced:
                 self._shadow_program_instanced['light_space_matrix'].write(vp_bytes)
@@ -2241,7 +2255,7 @@ class Window3D(WindowBase):
                 for i, (obj, _o3, _m) in enumerate(bucket):
                     models[i] = obj.transform.get_model_matrix()
                 vao = self._ensure_shadow_instanced_vao(mesh, count)
-                mesh.instance_vbo.write(models.tobytes())
+                mesh.instance_vbo.write(_f32_buf(models))
                 vao.render(moderngl.TRIANGLES,
                            vertices=mesh.vertex_count, instances=count)
 
@@ -2250,7 +2264,7 @@ class Window3D(WindowBase):
 
         model_uniform = self._shadow_program['model']
         for obj, obj3d in leftovers:
-            model_uniform.write(_f32_bytes(obj.transform.get_model_matrix()))
+            model_uniform.write(_f32_buf(obj.transform.get_model_matrix()))
 
             mesh = obj3d._mesh
             if mesh is not None:
@@ -2470,17 +2484,44 @@ class Window3D(WindowBase):
         # ------------------------------------------------------------
         # Light uniforms
         # ------------------------------------------------------------
-        from .light import PointLight3D
-        # Read the type index directly: get_components() copies its bucket into
-        # a new list for every object in the scene, every frame, and the shader
-        # only consumes the first four lights anyway.
-        point_lights = []
-        for obj in objects:
-            bucket = obj._components_by_type.get(PointLight3D)
-            if bucket:
-                point_lights.extend(bucket)
+        if self._current_scene is not None and hasattr(self._current_scene, '_get_point_lights_cached'):
+            point_lights = self._current_scene._get_point_lights_cached()
+        else:
+            from .light import PointLight3D
+            point_lights = []
+            for obj in objects:
+                bucket = obj._components_by_type.get(PointLight3D)
+                if bucket:
+                    point_lights.extend(bucket)
 
         num_pl = min(len(point_lights), 4)
+        if num_pl > 0:
+            pl_pos = self._pl_pos_buf
+            pl_col = self._pl_col_buf
+            pl_int = self._pl_int_buf
+            pl_rng = self._pl_range_buf
+            pl_slots = self._pl_shadow_slot_buf
+            pl_pos.fill(0.0)
+            pl_col.fill(0.0)
+            pl_int.fill(0.0)
+            pl_rng.fill(0.0)
+            pl_slots.fill(-1)
+            for i in range(num_pl):
+                pl = point_lights[i]
+                pos = pl.game_object.transform.world_position if pl.game_object else pl.position
+                pl_pos[i, 0], pl_pos[i, 1], pl_pos[i, 2] = pos[0], pos[1], pos[2]
+                c = pl.color
+                if len(c) >= 3:
+                    pl_col[i, 0], pl_col[i, 1], pl_col[i, 2] = c[0], c[1], c[2]
+                else:
+                    pl_col[i, 0], pl_col[i, 1], pl_col[i, 2] = 1.0, 1.0, 1.0
+                pl_int[i] = float(pl.intensity)
+                pl_rng[i] = float(pl.range)
+                if shadows_active:
+                    for j, sl in enumerate(shadow_lights[:4]):
+                        if sl is pl:
+                            pl_slots[i] = j
+                            break
 
         for program in (self._program, self._instanced_program):
             # Dict-backed uniform lookup; `name in program` would scan every member.
@@ -2488,7 +2529,7 @@ class Window3D(WindowBase):
             program['view_pos'].value = tuple(camera.position)
             # Defaults required by improved forward shader
             if prog_u.has('normal_matrix'):
-                program['normal_matrix'].write(np.eye(3, dtype=np.float32).tobytes())
+                program['normal_matrix'].write(_EYE3_F32)
             if prog_u.has('metallic'):
                 program['metallic'].value = 0.0
             if prog_u.has('roughness'):
@@ -2534,46 +2575,18 @@ class Window3D(WindowBase):
                 program['num_point_lights'].value = num_pl
                 
                 if num_pl > 0:
-                    pos_vals = []
-                    col_vals = []
-                    int_vals = []
-                    range_vals = []
-                    for i in range(4):
-                        if i < num_pl:
-                            pl = point_lights[i]
-                            # Use world_position if available
-                            pos = pl.game_object.transform.world_position if pl.game_object else pl.position
-                            pos_vals.extend(pos)
-                            col_vals.extend(pl.color[:3] if len(pl.color) >= 3 else (1.0, 1.0, 1.0))
-                            int_vals.append(float(pl.intensity))
-                            range_vals.append(float(pl.range))
-                        else:
-                            pos_vals.extend([0.0, 0.0, 0.0])
-                            col_vals.extend([0.0, 0.0, 0.0])
-                            int_vals.append(0.0)
-                            range_vals.append(0.0)
-                    
                     if prog_u.has('point_light_positions'):
-                        program['point_light_positions'].write(np.array(pos_vals, dtype='f4').tobytes())
+                        program['point_light_positions'].write(self._pl_pos_buf)
                     if prog_u.has('point_light_colors'):
-                        program['point_light_colors'].write(np.array(col_vals, dtype='f4').tobytes())
+                        program['point_light_colors'].write(self._pl_col_buf)
                     if prog_u.has('point_light_intensities'):
-                        program['point_light_intensities'].write(np.array(int_vals, dtype='f4').tobytes())
+                        program['point_light_intensities'].write(self._pl_int_buf)
                     if prog_u.has('point_light_ranges'):
-                        program['point_light_ranges'].write(np.array(range_vals, dtype='f4').tobytes())
-                    
-                    # Map each point light index to its shadow slot (-1 = no shadow)
-                    if prog_u.has('point_light_shadow_slot') and shadows_active:
-                        shadow_slots = [-1, -1, -1, -1]
-                        for i in range(num_pl):
-                            pl = point_lights[i]
-                            for j, sl in enumerate(shadow_lights[:4]):
-                                if sl is pl:
-                                    shadow_slots[i] = j
-                                    break
-                        program['point_light_shadow_slot'].write(np.array(shadow_slots, dtype='i4').tobytes())
-                    elif prog_u.has('point_light_shadow_slot'):
-                        program['point_light_shadow_slot'].write(np.array([-1, -1, -1, -1], dtype='i4').tobytes())
+                        program['point_light_ranges'].write(self._pl_range_buf)
+                    if prog_u.has('point_light_shadow_slot'):
+                        program['point_light_shadow_slot'].write(
+                            self._pl_shadow_slot_buf if shadows_active else _NO_SHADOW_SLOTS_I32
+                        )
             
             # Shadow uniforms - multi-light support
             if prog_u.has('shadows_enabled'):
@@ -2922,8 +2935,8 @@ class Window3D(WindowBase):
             inst_u.reset()
             # view/projection are separate uniforms here (the model matrix is
             # per-instance), unlike the combined mvp of the standard program.
-            inst_u.write('view', _f32_bytes(view))
-            inst_u.write('projection', _f32_bytes(projection))
+            inst_u.write('view', _f32_buf(view))
+            inst_u.write('projection', _f32_buf(projection))
             inst_u.set('use_normal_map', False)
             inst_u.set('use_mra_map', False)
             inst_u.set('output_hdr', False)
@@ -2943,7 +2956,7 @@ class Window3D(WindowBase):
                     models[i] = go.transform.get_model_matrix()
 
                 self._ensure_instanced_vao(mesh, count)
-                mesh.instance_vbo.write(models.tobytes())
+                mesh.instance_vbo.write(_f32_buf(models))
 
                 if getattr(first, '_uses_texture', False):
                     first._gl_texture.use(location=0)
@@ -3004,11 +3017,20 @@ class Window3D(WindowBase):
             # Material state is sticky in GL: consecutive objects sharing a
             # material need no re-upload at all.
             last_mat = None
+            mvp_u = prog_u.get('mvp')
+            model_u = prog_u.get('model')
+            norm_u = prog_u.get('normal_matrix')
+            mvp_scratch = self._mvp_scratch
+            matmul = np.matmul
 
             for go, obj3d in obj_list:
                 mesh = obj3d._mesh
                 model = go.transform.get_model_matrix()
-                mvp = model @ view_proj
+                if model.dtype == np.float32 and view_proj.dtype == np.float32:
+                    matmul(model, view_proj, out=mvp_scratch)
+                    mvp = mvp_scratch
+                else:
+                    mvp = model @ view_proj
 
                 mat = obj3d.material
 
@@ -3023,9 +3045,9 @@ class Window3D(WindowBase):
 
                         # Upload standard engine uniforms the shader may use
                         if 'mvp' in custom_prog:
-                            custom_prog['mvp'].write(mvp.astype(np.float32).tobytes())
+                            custom_prog['mvp'].write(_f32_buf(mvp))
                         if 'model' in custom_prog:
-                            custom_prog['model'].write(model.astype(np.float32).tobytes())
+                            custom_prog['model'].write(_f32_buf(model))
                         if 'view_pos' in custom_prog:
                             custom_prog['view_pos'].value = tuple(camera.position)
 
@@ -3063,10 +3085,12 @@ class Window3D(WindowBase):
                 # Everything below goes through prog_u, which skips the write
                 # when the value is unchanged since the last object — in a scene
                 # sharing one material that removes almost every uniform call.
-                prog_u.write('mvp', _f32_bytes(mvp))
-                prog_u.write('model', _f32_bytes(model))
-                if prog_u.has('normal_matrix'):
-                    prog_u.write('normal_matrix', _f32_bytes(go.transform.get_normal_matrix()))
+                if mvp_u is not None:
+                    mvp_u.write(_f32_buf(mvp))
+                if model_u is not None:
+                    model_u.write(_f32_buf(model))
+                if norm_u is not None:
+                    norm_u.write(_f32_buf(go.transform.get_normal_matrix()))
 
                 use_texture = False
                 if getattr(obj3d, "_uses_texture", False):
@@ -3169,8 +3193,8 @@ class Window3D(WindowBase):
         # Prefer updatables (emitters live there); fall back to full object list
         candidates = getattr(scene, '_updatables', None) or scene.objects
 
-        prog['view'].write(view.astype(np.float32).tobytes())
-        prog['projection'].write(projection.astype(np.float32).tobytes())
+        prog['view'].write(_f32_buf(view))
+        prog['projection'].write(_f32_buf(projection))
         if light is not None:
             prog['light_dir'].value = tuple(light.direction)
             prog['light_color'].value = (
@@ -3367,7 +3391,7 @@ class Window3D(WindowBase):
                 [(vbo, '3f', 'in_position')]
             )
             mvp = vp
-            self._collider_program['mvp'].write(mvp.astype(np.float32).tobytes())
+            self._collider_program['mvp'].write(_f32_buf(mvp))
             vao.render(moderngl.LINES)
             vao.release()
             vbo.release()

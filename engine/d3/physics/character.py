@@ -22,6 +22,14 @@ from engine.d3.physics.types import CollisionMode
 from engine.types import Vector3
 
 
+_DOWN = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+_UP = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+_ZERO3 = np.zeros(3, dtype=np.float64)
+_GROUND_PROBE_OFF = np.array([0.0, 0.05, 0.0], dtype=np.float64)
+for _c in (_DOWN, _UP, _ZERO3, _GROUND_PROBE_OFF):
+    _c.flags.writeable = False
+
+
 def _as3(v) -> np.ndarray:
     if isinstance(v, np.ndarray):
         return np.asarray(v, dtype=np.float64).reshape(3)
@@ -43,7 +51,7 @@ def _flat(v: np.ndarray) -> np.ndarray:
 def _norm(v: np.ndarray) -> np.ndarray:
     mag = float(np.linalg.norm(v))
     if mag < 1e-8:
-        return np.zeros(3, dtype=np.float64)
+        return _ZERO3
     return v / mag
 
 
@@ -288,7 +296,9 @@ class CharacterController3D(Script):
             t = (stand - self._current_height) / (stand - crouch)
             t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
         eye_y = float(self.eye_height) * (1.0 - t) + float(self.crouch_eye_height) * t
-        return pos + np.array([0.0, eye_y, 0.0], dtype=np.float64)
+        out = pos.copy()
+        out[1] += eye_y
+        return out
 
     @property
     def yaw(self) -> float:
@@ -407,10 +417,10 @@ class CharacterController3D(Script):
             and self._jump_buf <= 0.0
             and self._air_lock <= 0.0
         ) else self.skin_width
-        origin = pos + np.array([0.0, 0.05, 0.0])
+        origin = pos + _GROUND_PROBE_OFF
         max_dist = hh + extra + 0.05
         hit = raycast_closest_colliders(
-            origin, np.array([0.0, -1.0, 0.0]), colliders, max_distance=max_dist,
+            origin, _DOWN, colliders, max_distance=max_dist,
             ignore=(go,),
         )
         if hit is None:
@@ -484,20 +494,23 @@ class CharacterController3D(Script):
         rad = self._radius()
         hh = self._half_height()
         step = float(self.step_height)
-        ahead = _norm(wish_dir) * (rad + 0.12)
-        low_origin = pos + np.array([0.0, -hh + 0.08, 0.0])
-        high_origin = pos + np.array([0.0, -hh + step + 0.02, 0.0])
+        wish_n = _norm(wish_dir)
+        low_origin = pos.copy()
+        low_origin[1] += -hh + 0.08
+        high_origin = pos.copy()
+        high_origin[1] += -hh + step + 0.02
         low = raycast_closest_colliders(
-            low_origin, _norm(wish_dir), colliders, max_distance=rad + 0.25, ignore=(go,),
+            low_origin, wish_n, colliders, max_distance=rad + 0.25, ignore=(go,),
         )
         high = raycast_closest_colliders(
-            high_origin, _norm(wish_dir), colliders, max_distance=rad + 0.25, ignore=(go,),
+            high_origin, wish_n, colliders, max_distance=rad + 0.25, ignore=(go,),
         )
         if low is None or high is not None:
             return
-        probe = pos + ahead + np.array([0.0, step, 0.0])
+        probe = pos + wish_n * (rad + 0.12)
+        probe[1] += step
         down = raycast_closest_colliders(
-            probe, np.array([0.0, -1.0, 0.0]), colliders,
+            probe, _DOWN, colliders,
             max_distance=step + 0.15, ignore=(go,),
         )
         if down is None:
@@ -697,7 +710,13 @@ class CharacterController3D(Script):
         rb.freeze_rotation = True
         rb.never_sleep = True
         rb.wake()
-        rb._angular_velocity = Vector3.zero()
+        av = getattr(rb, '_angular_velocity', None)
+        if isinstance(av, Vector3):
+            av.x = 0.0
+            av.y = 0.0
+            av.z = 0.0
+        else:
+            rb._angular_velocity = Vector3.zero()
 
         dt = float(Time.delta_time)
         if dt <= 0.0:
@@ -727,7 +746,7 @@ class CharacterController3D(Script):
                 self._apply_ground_snap(hit)
         else:
             self._coyote = max(0.0, self._coyote - dt)
-            self._ground_normal = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            self._ground_normal = _UP
 
         horiz = _flat(vel)
         desired = _flat(self._desired_planar())
@@ -770,7 +789,14 @@ class CharacterController3D(Script):
         # wipe the press before it is applied.
         self._jump_buf = max(0.0, self._jump_buf - dt)
 
-        rb.velocity = Vector3(float(vel[0]), float(vel[1]), float(vel[2]))
+        cur_v = getattr(rb, '_velocity', None)
+        if isinstance(cur_v, Vector3):
+            cur_v.x = float(vel[0])
+            cur_v.y = float(vel[1])
+            cur_v.z = float(vel[2])
+            rb.wake()
+        else:
+            rb.velocity = Vector3(float(vel[0]), float(vel[1]), float(vel[2]))
         self._apply_yaw()
         self._was_grounded = self._grounded
 

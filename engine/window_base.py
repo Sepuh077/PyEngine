@@ -103,6 +103,8 @@ class WindowBase:
         use_pygame_window: bool = True,
         use_pygame_events: bool = True,
         vsync: bool = False,
+        manage_gc: Optional[bool] = None,
+        gc_debug: bool = False,
     ):
         if not HAS_MODERNGL:
             raise ImportError(
@@ -219,6 +221,13 @@ class WindowBase:
         # -- Register for global draw funcs ----------------------------------
         from engine import drawing
         drawing.set_window(self)
+
+        # -- Engine-managed GC policy ----------------------------------------
+        # Default on for standalone game windows, off for embedded/editor viewports.
+        from engine.gc_control import GCController
+        gc_enabled = bool(use_pygame_window) if manage_gc is None else bool(manage_gc)
+        self._gc_controller = GCController(enabled=gc_enabled, debug=gc_debug)
+        self._gc_controller.activate()
 
         # -- Subclass-specific GPU init --------------------------------------
         self._init_gpu()
@@ -675,8 +684,18 @@ class WindowBase:
     # Main loop
     # =======================================================================
 
+    def _on_scene_gc_ready(self) -> None:
+        ctrl = getattr(self, "_gc_controller", None)
+        if ctrl is not None:
+            ctrl.on_scene_loaded()
+
+    @property
+    def gc_controller(self):
+        return self._gc_controller
+
     def start(self, start_components: bool = True):
-        if not self._setup_done:
+        first_setup = not self._setup_done
+        if first_setup:
             self.setup()
             self._setup_done = True
         if start_components:
@@ -684,6 +703,8 @@ class WindowBase:
             # components may still implement start/awake).
             for obj in self._active_objects():
                 obj.start_components()
+        if first_setup and self._current_scene is None:
+            self._on_scene_gc_ready()
 
     def tick(self, fps: Optional[int] = None, simulate: bool = True) -> bool:
         if fps is not None:
@@ -788,6 +809,9 @@ class WindowBase:
                 scene._flush_deferred()
 
         self._render()
+        ctrl = getattr(self, "_gc_controller", None)
+        if ctrl is not None:
+            ctrl.end_of_frame()
         return self._running
 
     def _run_fixed_updates(self, fixed_objs) -> None:
@@ -913,8 +937,14 @@ class WindowBase:
 
     def close(self):
         self._running = False
+        ctrl = getattr(self, "_gc_controller", None)
+        if ctrl is not None:
+            ctrl.restore()
 
     def _cleanup(self):
+        ctrl = getattr(self, "_gc_controller", None)
+        if ctrl is not None:
+            ctrl.restore()
         self._cleanup_gpu()
         if hasattr(self, '_2d_texture'):
             self._2d_texture.release()
