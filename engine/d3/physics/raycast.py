@@ -552,9 +552,10 @@ def raycast(ray: Ray, collider: Collider3D) -> Optional[RaycastHit]:
     """
     t = getattr(collider, "type", ColliderType.CUBE)
     
-    # Broadphase AABB reject?
-    if collider.get_world_aabb():
-        min_pt, max_pt = collider.get_world_aabb()
+    # Broadphase AABB reject
+    aabb = collider.get_world_aabb()
+    if aabb is not None:
+        min_pt, max_pt = aabb
         if not ray_aabb_intersection(ray, min_pt, max_pt):
             return None
     
@@ -575,9 +576,17 @@ def raycast(ray: Ray, collider: Collider3D) -> Optional[RaycastHit]:
 
 def raycast_all(origin: np.ndarray, direction: np.ndarray, objects: List[any], max_distance: float = float('inf')) -> List[RaycastHit]:
     """
-    Cast a ray against a list of objects and return all hits sorted by distance.
-    Objects must have a .collider attribute.
+    Cast a ray against a list of objects (or a Scene / ColliderBVH) and return all hits sorted by distance.
     """
+    get_bvh = getattr(objects, "get_collider_bvh", None)
+    if get_bvh is not None:
+        return get_bvh().raycast_all(
+            origin, direction, max_distance=max_distance, include_ignore_mode=True,
+        )
+    if hasattr(objects, "raycast_all") and hasattr(objects, "rebuild"):
+        return objects.raycast_all(
+            origin, direction, max_distance=max_distance, include_ignore_mode=True,
+        )
     ray = Ray(np.array(origin, dtype=np.float32), np.array(direction, dtype=np.float32))
     hits = []
     
@@ -601,6 +610,15 @@ def raycast_closest(origin: np.ndarray, direction: np.ndarray, objects: List[any
     """
     Return only the closest hit.
     """
+    get_bvh = getattr(objects, "get_collider_bvh", None)
+    if get_bvh is not None:
+        return get_bvh().raycast_closest(
+            origin, direction, max_distance=max_distance, include_ignore_mode=True,
+        )
+    if hasattr(objects, "raycast_closest") and hasattr(objects, "rebuild"):
+        return objects.raycast_closest(
+            origin, direction, max_distance=max_distance, include_ignore_mode=True,
+        )
     hits = raycast_all(origin, direction, objects, max_distance)
     return hits[0] if hits else None
 

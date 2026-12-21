@@ -381,6 +381,7 @@ class Scene3D(Scene):
         # Keep the fast updatable container in sync (for large scenes)
         self._register_updatable_if_needed(go)
         self._lights_dirty = True
+        self.invalidate_component_caches()
         
         return go
     
@@ -448,6 +449,7 @@ class Scene3D(Scene):
         self._unregister_fixed_updatable(obj)
         self._unregister_late_updatable(obj)
         self._lights_dirty = True
+        self.invalidate_component_caches()
     
     def clear_objects(self):
         """Remove all objects from scene."""
@@ -480,6 +482,7 @@ class Scene3D(Scene):
         if hasattr(self, '_deferred_destroy'):
             self._deferred_destroy.clear()
         self._lights_dirty = True
+        self.invalidate_component_caches()
         self._cameras.clear()
         self._main_camera = None
     

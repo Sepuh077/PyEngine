@@ -187,10 +187,16 @@ class Transform(Component):
         # Mark all children as dirty too
         for child in self._children:
             child._mark_dirty()
-        if self.game_object:
-            for comp in self.game_object.components:
+        go = self.game_object
+        if go is not None:
+            for comp in go.components:
                 if hasattr(comp, '_transform_dirty') and comp is not self:
                     comp._transform_dirty = True
+            scene = getattr(go, '_scene', None)
+            if scene is not None:
+                bvh = getattr(scene, '_bvh3d', None)
+                if bvh is not None and not getattr(scene, '_bvh3d_structure_dirty', True):
+                    scene._bvh3d_dirty_objects.add(go)
 
     def _update_prev_position(self):
         self._prev_position = Vector3(self._local_position)

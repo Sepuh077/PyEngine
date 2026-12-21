@@ -57,11 +57,23 @@ def _norm(v: np.ndarray) -> np.ndarray:
 
 def collect_scene_colliders(scene, ignore=None) -> List[Collider3D]:
     """All solid colliders in *scene*, skipping *ignore* GameObjects."""
-    ignore = set(ignore or ())
+    ignore_set = set(ignore) if ignore else None
     found: List[Collider3D] = []
+    getter = getattr(scene, "get_colliders_3d", None)
+    if getter is not None:
+        for col in getter():
+            if ignore_set is not None:
+                go = getattr(col, "game_object", None)
+                if go is not None and go in ignore_set:
+                    continue
+            mode = getattr(col, "collision_mode", CollisionMode.NORMAL)
+            if int(mode) == int(CollisionMode.IGNORE):
+                continue
+            found.append(col)
+        return found
     objects = getattr(scene, "objects", None) or []
     for obj in objects:
-        if obj in ignore:
+        if ignore_set is not None and obj in ignore_set:
             continue
         for col in obj.get_components(Collider3D):
             mode = getattr(col, "collision_mode", CollisionMode.NORMAL)
@@ -392,9 +404,15 @@ class CharacterController3D(Script):
         scene = self.scene
         if scene is None:
             return []
+        ignore = {self.game_object, self._held}
+        getter = getattr(scene, "get_interactable_colliders_3d", None)
+        if getter is not None:
+            cols = getter()
+            if not cols:
+                return []
+            return [c for c in cols if getattr(c, "game_object", None) not in ignore]
         from engine.d3.interactable import Interactable
         found: List[Collider3D] = []
-        ignore = {self.game_object, self._held}
         for obj in scene.objects:
             if obj in ignore:
                 continue
@@ -402,6 +420,34 @@ class CharacterController3D(Script):
                 continue
             found.extend(obj.get_components(Collider3D))
         return found
+
+    def _raycast_world(
+        self,
+        origin,
+        direction,
+        colliders: Optional[Sequence[Collider3D]],
+        max_distance: float,
+        ignore=None,
+    ) -> Optional[RaycastHit]:
+        if colliders is None:
+            scene = self.scene
+            if scene is None:
+                return None
+            get_bvh = getattr(scene, "get_collider_bvh", None)
+            if get_bvh is not None:
+                ign = [self.game_object]
+                if self._held is not None:
+                    ign.append(self._held)
+                if ignore:
+                    ign.extend(ignore)
+                return get_bvh().raycast_closest(
+                    origin, direction, max_distance=max_distance,
+                    ignore=ign, include_ignore_mode=False,
+                )
+            colliders = self._colliders()
+        return raycast_closest_colliders(
+            origin, direction, colliders, max_distance=max_distance, ignore=ignore,
+        )
 
     # -- ground -------------------------------------------------------------
 
@@ -419,7 +465,7 @@ class CharacterController3D(Script):
         ) else self.skin_width
         origin = pos + _GROUND_PROBE_OFF
         max_dist = hh + extra + 0.05
-        hit = raycast_closest_colliders(
+        hit = self._raycast_world(
             origin, _DOWN, colliders, max_distance=max_dist,
             ignore=(go,),
         )
@@ -499,17 +545,17 @@ class CharacterController3D(Script):
         low_origin[1] += -hh + 0.08
         high_origin = pos.copy()
         high_origin[1] += -hh + step + 0.02
-        low = raycast_closest_colliders(
+        low = self._raycast_world(
             low_origin, wish_n, colliders, max_distance=rad + 0.25, ignore=(go,),
         )
-        high = raycast_closest_colliders(
+        high = self._raycast_world(
             high_origin, wish_n, colliders, max_distance=rad + 0.25, ignore=(go,),
         )
         if low is None or high is not None:
             return
         probe = pos + wish_n * (rad + 0.12)
         probe[1] += step
-        down = raycast_closest_colliders(
+        down = self._raycast_world(
             probe, _DOWN, colliders,
             max_distance=step + 0.15, ignore=(go,),
         )
@@ -588,7 +634,7 @@ class CharacterController3D(Script):
         if stand_hh <= cur_hh + 0.02:
             return True
         origin = _as3(go.transform.position) + np.array([0.0, cur_hh - 0.04, 0.0])
-        hit = raycast_closest_colliders(
+        hit = self._raycast_world(
             origin, np.array([0.0, 1.0, 0.0]), colliders,
             max_distance=stand_hh - cur_hh + 0.08, ignore=(go, self._held),
         )
@@ -635,7 +681,7 @@ class CharacterController3D(Script):
             return
         direction = _norm(wish_dir)
         origin = _as3(go.transform.position)
-        hit = raycast_closest_colliders(
+        hit = self._raycast_world(
             origin, direction, colliders,
             max_distance=self._radius() + 0.4, ignore=(go, self._held),
         )
@@ -726,7 +772,8 @@ class CharacterController3D(Script):
         col = go.get_component(Collider3D)
         if col is not None:
             col.update_bounds()
-        colliders = self._colliders()
+        scene = self.scene
+        colliders = None if (scene is not None and hasattr(scene, "get_collider_bvh")) else self._colliders()
         self._update_contact_slow()
         self._apply_crouch(dt, colliders)
 
@@ -803,7 +850,7 @@ class CharacterController3D(Script):
     def late_update(self) -> None:
         if self.game_object is None:
             return
-        self._update_focus(self._colliders())
+        self._update_focus(())
         self._update_held()
         cam = self._camera
         if cam is None:

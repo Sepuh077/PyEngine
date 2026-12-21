@@ -21,9 +21,20 @@ from engine.graphics.shader_material import ShaderMaterial
 from engine.graphics.uniform_cache import UniformCache
 from engine.d3.camera import Camera3D
 from engine.d3.light import DirectionalLight3D, PointLight3D
-from engine.types import Color, ColorType
+from engine.types import Color, ColorType, Vector3
 from engine.input import Input
 from engine.component import Script, Time
+from engine.physics.world import get_physics_world
+from engine.d3.physics import Collider3D, CollisionMode, CollisionRelation
+from engine.d3.physics.rigidbody import Rigidbody3D
+from engine.d3.physics.collision import get_collision_manifold
+from engine.d3.physics.batch_collision import (
+    batch_collision_pack_e2e,
+    batch_continuous_sweep,
+    batch_frustum_cull_spheres,
+    batch_narrowphase_bool_3d,
+    batch_narrowphase_manifold_3d,
+)
 
 from engine.d3.shaders import (
     VERTEX_SHADER,
@@ -202,6 +213,9 @@ class Window3D(WindowBase):
         # id(program) -> UniformCache, see _uniforms()
         self._uniform_caches: Dict[int, UniformCache] = {}
         self._mvp_scratch = np.empty((4, 4), dtype=np.float32)
+        self._instanced_models_buf = np.empty((64, 4, 4), dtype=np.float32)
+        self._cull_centers_buf = np.empty((64, 3), dtype=np.float64)
+        self._cull_radii_buf = np.empty(64, dtype=np.float64)
         self._pl_pos_buf = np.zeros((4, 3), dtype=np.float32)
         self._pl_col_buf = np.zeros((4, 3), dtype=np.float32)
         self._pl_int_buf = np.zeros(4, dtype=np.float32)
@@ -854,37 +868,109 @@ class Window3D(WindowBase):
     # heavy work — 4 is a good balance between quality and performance.
     SOLVER_ITERATIONS: int = 4
 
-    def _process_collisions(self):
-        from engine.physics.world import get_physics_world
-        get_physics_world(self).begin_step()
-        from engine.d3.physics import Collider3D, CollisionMode, CollisionRelation
-        from engine.d3.physics.rigidbody import Rigidbody3D
-        from engine.d3.physics.collision import get_collision_manifold, objects_collide
-        from engine.d3.physics.batch_collision import (
-            batch_collision_pack_e2e,
-            batch_continuous_sweep,
-            batch_narrowphase_bool_3d,
-            batch_narrowphase_manifold_3d,
-        )
-        from collections import defaultdict
-        from engine.types import Vector3
+    def _get_instance_models_buf(self, count: int) -> np.ndarray:
+        """Return a C-contiguous (count, 4, 4) float32 scratch view (grow-only)."""
+        buf = getattr(self, '_instanced_models_buf', None)
+        if buf is None or buf.shape[0] < count:
+            cap = max(count, (buf.shape[0] * 2) if buf is not None else 64)
+            buf = np.empty((cap, 4, 4), dtype=np.float32)
+            self._instanced_models_buf = buf
+        return buf[:count]
 
-        # Loop over *all colliders* (multi-collider support; no obj level)
-        all_cols = []
-        for o in self._active_objects():
-            all_cols.extend(o.get_components(Collider3D))
+    def _get_cull_buffers(self, count: int) -> Tuple[np.ndarray, np.ndarray]:
+        """Return grow-only ((count, 3), (count,)) float64 scratch views."""
+        cbuf = getattr(self, '_cull_centers_buf', None)
+        rbuf = getattr(self, '_cull_radii_buf', None)
+        if cbuf is None or rbuf is None or cbuf.shape[0] < count:
+            cap = max(count, (cbuf.shape[0] * 2) if cbuf is not None else 64)
+            cbuf = np.empty((cap, 3), dtype=np.float64)
+            rbuf = np.empty(cap, dtype=np.float64)
+            self._cull_centers_buf = cbuf
+            self._cull_radii_buf = rbuf
+        return cbuf[:count], rbuf[:count]
+
+    def _process_collisions(self):
+        get_physics_world(self).begin_step()
+
+        # Use cached scene colliders when running with a Scene; fall back to
+        # scanning window.objects otherwise.
+        scene = getattr(self, '_current_scene', None)
+        if scene is not None and hasattr(scene, 'get_colliders_3d'):
+            all_cols = scene.get_colliders_3d()
+        else:
+            all_cols = getattr(self, '_coll_all_cols', None)
+            if all_cols is None:
+                all_cols = []
+                self._coll_all_cols = all_cols
+            else:
+                all_cols.clear()
+            for o in self._active_objects():
+                all_cols.extend(o.get_components(Collider3D))
         if not all_cols:
             return
 
-        # Track collider pairs (per-collider _current_collisions for events)
-        current_collisions = defaultdict(set)  # key: collider, value: set of other colliders
+        # Reuse working containers across physics steps
+        current_collisions = getattr(self, '_coll_current', None)
+        if current_collisions is None:
+            current_collisions = {}
+            self._coll_current = current_collisions
+        else:
+            current_collisions.clear()
 
-        # Ensure all bounds are up to date
+        rb_cache = getattr(self, '_coll_rb_cache', None)
+        if rb_cache is None:
+            rb_cache = {}
+            self._coll_rb_cache = rb_cache
+        else:
+            rb_cache.clear()
+
+        solid_contacts = getattr(self, '_coll_solid_contacts', None)
+        if solid_contacts is None:
+            solid_contacts = []
+            self._coll_solid_contacts = solid_contacts
+        else:
+            solid_contacts.clear()
+
+        skip_discrete = getattr(self, '_coll_skip_discrete', None)
+        if skip_discrete is None:
+            skip_discrete = set()
+            self._coll_skip_discrete = skip_discrete
+        else:
+            skip_discrete.clear()
+
+        solid_pairs = getattr(self, '_coll_solid_pairs', None)
+        if solid_pairs is None:
+            solid_pairs = []
+            self._coll_solid_pairs = solid_pairs
+        else:
+            solid_pairs.clear()
+
+        trigger_pairs = getattr(self, '_coll_trigger_pairs', None)
+        if trigger_pairs is None:
+            trigger_pairs = []
+            self._coll_trigger_pairs = trigger_pairs
+        else:
+            trigger_pairs.clear()
+
+        def _record_collision(ca, cb):
+            sa = current_collisions.get(ca)
+            if sa is None:
+                current_collisions[ca] = {cb}
+            else:
+                sa.add(cb)
+            sb = current_collisions.get(cb)
+            if sb is None:
+                current_collisions[cb] = {ca}
+            else:
+                sb.add(ca)
+
+        # Ensure all bounds are up to date & check if any continuous mover exists
+        has_any_continuous = False
         for c in all_cols:
             c.update_bounds()
+            if c.collision_mode == CollisionMode.CONTINUOUS:
+                has_any_continuous = True
 
-        # Cache rigidbody pointers per game object for this frame
-        rb_cache = {}
         def _rb_of(go):
             if go is None:
                 return None
@@ -912,42 +998,45 @@ class Window3D(WindowBase):
         # Batch broadphase (Cython pack e2e: SAP + pair types)
         # =============================================================
         raw_pairs, _pair_types = batch_collision_pack_e2e(all_cols)  # (M, 2) i < j
-        bp_candidates = set()
-        bp_neighbors = defaultdict(set)
-        for k in range(len(raw_pairs)):
-            i = int(raw_pairs[k, 0])
-            j = int(raw_pairs[k, 1])
-            bp_candidates.add((i, j))
-            bp_candidates.add((j, i))
-            bp_neighbors[i].add(j)
-            bp_neighbors[j].add(i)
-
-        solid_contacts = []
-        # Continuous movers skip the discrete batch path for this frame after a full sweep
-        skip_discrete = set()
-
-        # =============================================================
-        # Continuous collision — batch swept AABBs + step counts (Cython)
-        # then per-substep narrowphase for continuous movers
-        # =============================================================
         n_cols = len(all_cols)
-        prev_pos = np.zeros((n_cols, 3), dtype=np.float64)
-        curr_pos = np.zeros((n_cols, 3), dtype=np.float64)
-        has_any_continuous = False
-        for i, c in enumerate(all_cols):
-            go = c.game_object
-            if go is None:
-                continue
-            pp = go.transform._prev_position
-            cp = go.transform._local_position
-            prev_pos[i, 0] = float(pp.x); prev_pos[i, 1] = float(pp.y); prev_pos[i, 2] = float(pp.z)
-            curr_pos[i, 0] = float(cp.x); curr_pos[i, 1] = float(cp.y); curr_pos[i, 2] = float(cp.z)
-            if c.collision_mode == CollisionMode.CONTINUOUS:
-                has_any_continuous = True
 
-        cont_neighbors = defaultdict(set)
-        step_counts = np.ones(n_cols, dtype=np.int32)
+        # =============================================================
+        # Continuous collision — only allocate & sweep if any CONTINUOUS mover exists
+        # =============================================================
         if has_any_continuous:
+            bp_neighbors = defaultdict(set)
+            for k in range(len(raw_pairs)):
+                i = int(raw_pairs[k, 0])
+                j = int(raw_pairs[k, 1])
+                bp_neighbors[i].add(j)
+                bp_neighbors[j].add(i)
+
+            prev_buf = getattr(self, '_coll_prev_pos', None)
+            curr_buf = getattr(self, '_coll_curr_pos', None)
+            if prev_buf is None or curr_buf is None or prev_buf.shape[0] < n_cols:
+                cap = max(n_cols, (prev_buf.shape[0] * 2) if prev_buf is not None else 64)
+                prev_buf = np.zeros((cap, 3), dtype=np.float64)
+                curr_buf = np.zeros((cap, 3), dtype=np.float64)
+                self._coll_prev_pos = prev_buf
+                self._coll_curr_pos = curr_buf
+            prev_pos = prev_buf[:n_cols]
+            curr_pos = curr_buf[:n_cols]
+            prev_pos.fill(0.0)
+            curr_pos.fill(0.0)
+            for i, c in enumerate(all_cols):
+                go = c.game_object
+                if go is None:
+                    continue
+                pp = go.transform._prev_position
+                cp = go.transform._local_position
+                prev_pos[i, 0] = float(pp.x)
+                prev_pos[i, 1] = float(pp.y)
+                prev_pos[i, 2] = float(pp.z)
+                curr_pos[i, 0] = float(cp.x)
+                curr_pos[i, 1] = float(cp.y)
+                curr_pos[i, 2] = float(cp.z)
+
+            cont_neighbors = defaultdict(set)
             _sw_mins, _sw_maxs, cont_pairs, step_counts = batch_continuous_sweep(
                 all_cols, prev_pos, curr_pos, step_size=0.1
             )
@@ -957,105 +1046,97 @@ class Window3D(WindowBase):
                 cont_neighbors[i].add(j)
                 cont_neighbors[j].add(i)
 
-        for idx_a, ca in enumerate(all_cols):
-            if not _is_initiator(ca):
-                continue
-            a = ca.game_object
-            if ca.collision_mode != CollisionMode.CONTINUOUS or a is None:
-                continue
+            for idx_a, ca in enumerate(all_cols):
+                if not _is_initiator(ca):
+                    continue
+                a = ca.game_object
+                if ca.collision_mode != CollisionMode.CONTINUOUS or a is None:
+                    continue
 
-            delta = a.transform._local_position - a.transform._prev_position
-            speed = np.linalg.norm(delta)
-            if speed <= 1e-6:
-                continue
-            steps = max(1, int(step_counts[idx_a]))
-            if steps <= 1:
-                # Fall back to speed-based steps if sweep reported 1
-                steps = max(1, int(speed / 0.1))
-            if steps <= 1:
-                continue
+                delta = a.transform._local_position - a.transform._prev_position
+                speed = np.linalg.norm(delta)
+                if speed <= 1e-6:
+                    continue
+                steps = max(1, int(step_counts[idx_a]))
+                if steps <= 1:
+                    steps = max(1, int(speed / 0.1))
+                if steps <= 1:
+                    continue
 
-            a.transform._local_position = Vector3(a.transform._prev_position)
-            a.transform._mark_dirty()
-            step = delta / steps
-            last_safe = Vector3(a.transform._local_position)
-
-            # Prefer continuous-sweep neighbors; fall back to discrete broadphase
-            cont_idxs = list(cont_neighbors.get(idx_a, ()))
-            if not cont_idxs:
-                cont_idxs = list(bp_neighbors.get(idx_a, ()))
-            if not cont_idxs:
-                cont_idxs = [i for i in range(n_cols) if i != idx_a]
-
-            for _ in range(steps):
-                a.transform._local_position = a.transform._local_position + step
+                a.transform._local_position = Vector3(a.transform._prev_position)
                 a.transform._mark_dirty()
-                ca.update_bounds()
-                hit_solid = False
-                for idx_b in cont_idxs:
-                    cb = all_cols[idx_b]
-                    if cb is ca or cb.game_object is a:
-                        continue
-                    relation = ca.group.get_relation(cb.group)
-                    if relation == CollisionRelation.IGNORE:
-                        continue
-                    if ca.check_collision(cb):
-                        current_collisions[ca].add(cb)
-                        current_collisions[cb].add(ca)
-                        if relation == CollisionRelation.SOLID:
-                            manifold = get_collision_manifold(ca, cb)
-                            if manifold:
-                                self._resolve_collision(
-                                    a, cb.game_object, manifold, col_a=ca, col_b=cb
-                                )
-                                step_np = np.array(
-                                    [float(step[0]), float(step[1]), float(step[2])]
-                                )
-                                dot = float(np.dot(step_np, manifold.normal))
-                                if dot < 0:
-                                    step_np -= dot * manifold.normal
-                                    step = Vector3(step_np)
-                                solid_contacts.append(
-                                    (a, cb.game_object, manifold, ca, cb)
-                                )
-                            else:
-                                a.transform._local_position = Vector3(last_safe)
-                                a.transform._mark_dirty()
-                                rb = _rb_of(a)
-                                if rb is not None:
-                                    rb.velocity = Vector3.zero()
-                            hit_solid = True
-                            break
-                if hit_solid:
-                    step_np = np.array(
-                        [float(step[0]), float(step[1]), float(step[2])]
-                    )
-                    if np.linalg.norm(step_np) < 1e-6:
-                        break
+                step = delta / steps
                 last_safe = Vector3(a.transform._local_position)
-            else:
-                # Full continuous sweep completed without early exit → skip discrete
-                skip_discrete.add(idx_a)
+
+                cont_idxs = list(cont_neighbors.get(idx_a, ()))
+                if not cont_idxs:
+                    cont_idxs = list(bp_neighbors.get(idx_a, ()))
+                if not cont_idxs:
+                    cont_idxs = [i for i in range(n_cols) if i != idx_a]
+
+                for _ in range(steps):
+                    a.transform._local_position = a.transform._local_position + step
+                    a.transform._mark_dirty()
+                    ca.update_bounds()
+                    hit_solid = False
+                    for idx_b in cont_idxs:
+                        cb = all_cols[idx_b]
+                        if cb is ca or cb.game_object is a:
+                            continue
+                        relation = ca.group.get_relation(cb.group)
+                        if relation == CollisionRelation.IGNORE:
+                            continue
+                        if ca.check_collision(cb):
+                            _record_collision(ca, cb)
+                            if relation == CollisionRelation.SOLID:
+                                manifold = get_collision_manifold(ca, cb)
+                                if manifold:
+                                    self._resolve_collision(
+                                        a, cb.game_object, manifold, col_a=ca, col_b=cb
+                                    )
+                                    step_np = np.array(
+                                        [float(step[0]), float(step[1]), float(step[2])]
+                                    )
+                                    dot = float(np.dot(step_np, manifold.normal))
+                                    if dot < 0:
+                                        step_np -= dot * manifold.normal
+                                        step = Vector3(step_np)
+                                    solid_contacts.append(
+                                        (a, cb.game_object, manifold, ca, cb)
+                                    )
+                                else:
+                                    a.transform._local_position = Vector3(last_safe)
+                                    a.transform._mark_dirty()
+                                    rb = _rb_of(a)
+                                    if rb is not None:
+                                        rb.velocity = Vector3.zero()
+                                hit_solid = True
+                                break
+                    if hit_solid:
+                        step_np = np.array(
+                            [float(step[0]), float(step[1]), float(step[2])]
+                        )
+                        if np.linalg.norm(step_np) < 1e-6:
+                            break
+                    last_safe = Vector3(a.transform._local_position)
+                else:
+                    skip_discrete.add(idx_a)
 
         # =============================================================
-        # Discrete batch narrowphase on broadphase pairs
+        # Discrete batch narrowphase on broadphase pairs (raw_pairs has i < j)
         # =============================================================
-        solid_pairs = []
-        trigger_pairs = []
-        for i, j in list(bp_candidates):
-            # Only process each unordered pair once (prefer i < j key)
-            if i > j:
-                continue
+        for k in range(len(raw_pairs)):
+            i = int(raw_pairs[k, 0])
+            j = int(raw_pairs[k, 1])
             ca, cb = all_cols[i], all_cols[j]
             if ca.game_object is not None and ca.game_object is cb.game_object:
                 continue
 
-            init_i = _is_initiator(ca) and i not in skip_discrete
-            init_j = _is_initiator(cb) and j not in skip_discrete
+            init_i = _is_initiator(ca) and (not skip_discrete or i not in skip_discrete)
+            init_j = _is_initiator(cb) and (not skip_discrete or j not in skip_discrete)
             if not init_i and not init_j:
                 continue
 
-            # Prefer lower index as initiator when both can initiate (unique pairs)
             if init_i and (not init_j or i < j):
                 ia, ib = i, j
             elif init_j:
@@ -1063,8 +1144,6 @@ class Window3D(WindowBase):
             else:
                 continue
 
-            # Sleeping partner special-case: if B would not initiate (sleeping)
-            # but A is awake, A must still resolve — already handled by init_j False.
             ca, cb = all_cols[ia], all_cols[ib]
             relation = ca.group.get_relation(cb.group)
             if relation == CollisionRelation.IGNORE:
@@ -1080,8 +1159,7 @@ class Window3D(WindowBase):
                 if manifold is None:
                     continue
                 ca, cb = all_cols[ia], all_cols[ib]
-                current_collisions[ca].add(cb)
-                current_collisions[cb].add(ca)
+                _record_collision(ca, cb)
                 go_a, go_b = ca.game_object, cb.game_object
                 self._resolve_collision(go_a, go_b, manifold, col_a=ca, col_b=cb)
                 solid_contacts.append((go_a, go_b, manifold, ca, cb))
@@ -1092,8 +1170,7 @@ class Window3D(WindowBase):
                 if not hit:
                     continue
                 ca, cb = all_cols[ia], all_cols[ib]
-                current_collisions[ca].add(cb)
-                current_collisions[cb].add(ca)
+                _record_collision(ca, cb)
 
         # =====================================================================
         # Multi-iteration sequential-impulse solver (passes 1..N-1)
@@ -1111,30 +1188,43 @@ class Window3D(WindowBase):
         # Update collision events (per-collider _current_collisions)
         for c in all_cols:
             prev = c._current_collisions
-            now = current_collisions.get(c, set())
+            now = current_collisions.get(c)
+            if not now and not prev:
+                continue
+            if now is None:
+                for oc in prev:
+                    c.OnCollisionExit(oc)
+                    if c.game_object:
+                        for script in c.game_object.get_components(Script):
+                            script.on_collision_exit(oc)
+                prev.clear()
+                continue
             for oc in now - prev:
                 c.OnCollisionEnter(oc)
-                # Propagate to scripts on the same game object
                 if c.game_object:
                     for script in c.game_object.get_components(Script):
                         script.on_collision_enter(oc)
             for oc in now & prev:
                 c.OnCollisionStay(oc)
-                # Propagate to scripts on the same game object
                 if c.game_object:
                     for script in c.game_object.get_components(Script):
                         script.on_collision_stay(oc)
             for oc in prev - now:
                 c.OnCollisionExit(oc)
-                # Propagate to scripts on the same game object
                 if c.game_object:
                     for script in c.game_object.get_components(Script):
                         script.on_collision_exit(oc)
             c._current_collisions = now.copy()
-            
-        # Update prev for next frame (continuous uses it)
-        for obj in self._active_objects():
-            obj.transform._update_prev_position()
+
+        # Update prev position for continuous collision tracking
+        if has_any_continuous:
+            for obj in self._active_objects():
+                obj.transform._update_prev_position()
+        else:
+            for c in all_cols:
+                go = c.game_object
+                if go is not None:
+                    go.transform._update_prev_position()
 
     def _update_profiler(self, stats: dict):
         if not self.show_profiler:
@@ -2251,7 +2341,7 @@ class Window3D(WindowBase):
                     continue
                 mesh = bucket[0][2]
                 count = len(bucket)
-                models = np.empty((count, 4, 4), dtype=np.float32)
+                models = self._get_instance_models_buf(count)
                 for i, (obj, _o3, _m) in enumerate(bucket):
                     models[i] = obj.transform.get_model_matrix()
                 vao = self._ensure_shadow_instanced_vao(mesh, count)
@@ -2809,10 +2899,8 @@ class Window3D(WindowBase):
         visible_mask = None
         if do_cull and frustum_planes is not None and candidates:
             try:
-                from engine.d3.physics.batch_collision import batch_frustum_cull_spheres
                 n_c = len(candidates)
-                centers = np.empty((n_c, 3), dtype=np.float64)
-                radii = np.empty(n_c, dtype=np.float64)
+                centers, radii = self._get_cull_buffers(n_c)
                 for i, (obj, obj3d) in enumerate(candidates):
                     try:
                         center, radius = obj3d.get_world_bounding_sphere()
@@ -2951,7 +3039,7 @@ class Window3D(WindowBase):
                 mat = first.material
                 count = len(batch)
 
-                models = np.empty((count, 4, 4), dtype=np.float32)
+                models = self._get_instance_models_buf(count)
                 for i, (go, _o) in enumerate(batch):
                     models[i] = go.transform.get_model_matrix()
 

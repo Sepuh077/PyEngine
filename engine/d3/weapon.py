@@ -98,6 +98,12 @@ def hitscan(
     origin = _as3(origin)
     direction = apply_spread(direction, spread, rng=rng)
     ignore = list(ignore or ())
+    get_bvh = getattr(scene, "get_collider_bvh", None)
+    if get_bvh is not None:
+        return get_bvh().raycast_closest(
+            origin, direction, max_distance=float(max_distance),
+            ignore=ignore, include_ignore_mode=False,
+        )
     colliders = collect_scene_colliders(scene, ignore=ignore)
     return raycast_closest_colliders(
         origin, direction, colliders, max_distance=float(max_distance), ignore=ignore,

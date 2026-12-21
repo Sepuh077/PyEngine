@@ -285,6 +285,9 @@ class AudioSource(Component):
         scene = self.scene
         if scene is None:
             return None
+        getter = getattr(scene, "get_audio_listener", None)
+        if getter is not None:
+            return getter()
         for obj in scene.objects:
             listener = obj.get_component(AudioListener)
             if listener is not None:

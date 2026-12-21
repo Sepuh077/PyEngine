@@ -46,7 +46,7 @@ _SERIALIZE_SKIP: Dict[str, frozenset] = {
 
 _BASE_SKIP = frozenset({
     "game_object",
-    "_mesh", "mesh", "_vao", "_vbo", "_gl_texture", "_gpu_initialized",
+    "_mesh", "mesh", "_trimesh", "_vao", "_vbo", "_gl_texture", "_gpu_initialized",
     "_mesh_key", "_mesh_cache", "_texture_image",
     "_started", "_awoken",
 })

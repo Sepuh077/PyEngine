@@ -50,6 +50,20 @@ class Scene:
         # Scene-level physics settings (gravity, solver, warm-start, islands)
         from engine.physics.world import PhysicsWorld
         self.physics = PhysicsWorld()
+        # Scene-level component caches (avoid per-frame / per-step full-scene scans)
+        self._colliders3d_cache: List = []
+        self._colliders3d_dirty: bool = True
+        self._colliders3d_cached_obj_count: int = -1
+        self._interactable_colliders3d_cache: List = []
+        self._interactables_dirty: bool = True
+        self._interactables_cached_obj_count: int = -1
+        self._audio_listeners_cache: List = []
+        self._audio_listeners_dirty: bool = True
+        self._audio_listeners_cached_obj_count: int = -1
+        # Lazy 3D collider BVH for O(log N) raycasts
+        self._bvh3d = None
+        self._bvh3d_structure_dirty: bool = True
+        self._bvh3d_dirty_objects: set = set()
 
     # -- UI canvas (lazy) ---------------------------------------------------
 
@@ -105,6 +119,7 @@ class Scene:
             ps._on_host_added_to_scene(self)
         # Register for fast simulation path if this object carries behavior
         self._register_updatable_if_needed(obj)
+        self.invalidate_component_caches()
         return obj
 
     def remove_object(self, obj: GameObject):
@@ -134,6 +149,7 @@ class Scene:
         self._unregister_updatable(obj)
         self._unregister_fixed_updatable(obj)
         self._unregister_late_updatable(obj)
+        self.invalidate_component_caches()
 
     def clear_objects(self):
         for obj in self.objects:
@@ -157,6 +173,130 @@ class Scene:
             self._deferred_add.clear()
         if hasattr(self, '_deferred_destroy'):
             self._deferred_destroy.clear()
+        self.invalidate_component_caches()
+
+    # -- Cached component lists & 3D collider BVH --------------------------
+
+    def invalidate_component_caches(self) -> None:
+        """Mark cached collider, interactable, audio-listener, and BVH caches dirty."""
+        self._colliders3d_dirty = True
+        self._interactables_dirty = True
+        self._audio_listeners_dirty = True
+        self._bvh3d_structure_dirty = True
+        dirty_objs = getattr(self, "_bvh3d_dirty_objects", None)
+        if dirty_objs is not None:
+            dirty_objs.clear()
+
+    def get_colliders_3d(self) -> List:
+        """Return cached list of all 3D colliders in this scene."""
+        if (
+            not getattr(self, "_colliders3d_dirty", True)
+            and len(self.objects) == getattr(self, "_colliders3d_cached_obj_count", -1)
+        ):
+            return self._colliders3d_cache
+        from engine.d3.physics.collider import Collider3D
+        found = []
+        for obj in self.objects:
+            cols = obj._components_by_type.get(Collider3D)
+            if cols:
+                found.extend(cols)
+        self._colliders3d_cache = found
+        self._colliders3d_cached_obj_count = len(self.objects)
+        self._colliders3d_dirty = False
+        return found
+
+    def get_interactable_colliders_3d(self) -> List:
+        """Return cached list of 3D colliders on Interactable objects."""
+        if (
+            not getattr(self, "_interactables_dirty", True)
+            and len(self.objects) == getattr(self, "_interactables_cached_obj_count", -1)
+        ):
+            return self._interactable_colliders3d_cache
+        from engine.d3.interactable import Interactable
+        from engine.d3.physics.collider import Collider3D
+        found = []
+        for obj in self.objects:
+            by_type = obj._components_by_type
+            if not by_type.get(Interactable):
+                continue
+            cols = by_type.get(Collider3D)
+            if cols:
+                found.extend(cols)
+        self._interactable_colliders3d_cache = found
+        self._interactables_cached_obj_count = len(self.objects)
+        self._interactables_dirty = False
+        return found
+
+    def get_audio_listeners(self) -> List:
+        """Return cached list of AudioListener components in this scene."""
+        if (
+            not getattr(self, "_audio_listeners_dirty", True)
+            and len(self.objects) == getattr(self, "_audio_listeners_cached_obj_count", -1)
+        ):
+            return self._audio_listeners_cache
+        from engine.audio import AudioListener
+        found = []
+        for obj in self.objects:
+            listeners = obj._components_by_type.get(AudioListener)
+            if listeners:
+                found.extend(listeners)
+        self._audio_listeners_cache = found
+        self._audio_listeners_cached_obj_count = len(self.objects)
+        self._audio_listeners_dirty = False
+        return found
+
+    def get_audio_listener(self):
+        """Return the first AudioListener in this scene, or None."""
+        listeners = self.get_audio_listeners()
+        return listeners[0] if listeners else None
+
+    def get_collider_bvh(self):
+        """Return an up-to-date :class:`ColliderBVH` for this scene's 3D colliders."""
+        from engine.d3.physics.bvh import ColliderBVH
+        from engine.d3.physics.collider import Collider3D
+
+        bvh = getattr(self, "_bvh3d", None)
+        struct_dirty = getattr(self, "_bvh3d_structure_dirty", True)
+        obj_count_changed = len(self.objects) != getattr(self, "_colliders3d_cached_obj_count", -1)
+        if bvh is None or struct_dirty or obj_count_changed:
+            cols = self.get_colliders_3d()
+            if bvh is None:
+                bvh = ColliderBVH(cols)
+                self._bvh3d = bvh
+            else:
+                bvh.rebuild(cols)
+            self._bvh3d_structure_dirty = False
+            dirty_objs = getattr(self, "_bvh3d_dirty_objects", None)
+            if dirty_objs is not None:
+                dirty_objs.clear()
+            return bvh
+
+        dirty_objs = getattr(self, "_bvh3d_dirty_objects", None)
+        if dirty_objs:
+            if len(dirty_objs) > max(32, len(self._colliders3d_cache) // 4):
+                bvh.rebuild(self.get_colliders_3d())
+            else:
+                dirty_cols = []
+                for go in dirty_objs:
+                    cols = go._components_by_type.get(Collider3D)
+                    if cols:
+                        dirty_cols.extend(cols)
+                if dirty_cols and not bvh.refit_colliders(dirty_cols):
+                    bvh.rebuild(self.get_colliders_3d())
+            dirty_objs.clear()
+        return bvh
+
+    def raycast_closest(self, origin, direction, max_distance: float = float("inf"), **kwargs):
+        """BVH-accelerated closest raycast against this scene's 3D colliders."""
+        return self.get_collider_bvh().raycast_closest(
+            origin, direction, max_distance=max_distance, **kwargs
+        )
+
+    def raycast_all(self, origin, direction, max_distance: float = float("inf"), **kwargs):
+        """BVH-accelerated raycast returning all hits in this scene sorted by distance."""
+        return self.get_collider_bvh().raycast_all(
+            origin, direction, max_distance=max_distance, **kwargs
+        )
 
     # -- Fast entity/component container support ---------------------------
 

@@ -24,6 +24,12 @@ except (ImportError, ModuleNotFoundError):
     _USE_BOUNDS_CYTHON = False
 
 
+_SHAPE_ATTRS = frozenset((
+    "_inspector_center", "_inspector_size", "_inspector_radius", "_inspector_height",
+    "center", "size", "radius", "height", "type",
+))
+
+
 class Collider3D(Component):
     """Base collider. Subclasses for types (Box, Sphere, Capsule). Contains Object3D ref.
 
@@ -90,6 +96,33 @@ class Collider3D(Component):
         self.contact_slow: float = 1.0
         self.friction_combine: PhysicsMaterialCombine = PhysicsMaterialCombine.AVERAGE
         self.bounce_combine: PhysicsMaterialCombine = PhysicsMaterialCombine.AVERAGE
+
+    def _notify_bvh_dirty(self) -> None:
+        """Notify any active scene BVH that this collider's bounds changed."""
+        go = self.__dict__.get("game_object")
+        if go is not None:
+            scene = getattr(go, "_scene", None)
+            if scene is not None:
+                bvh = getattr(scene, "_bvh3d", None)
+                if bvh is not None and not getattr(scene, "_bvh3d_structure_dirty", True):
+                    scene._bvh3d_dirty_objects.add(go)
+
+    def _mark_bounds_dirty(self) -> None:
+        """Mark cached world bounds stale and notify any active scene BVH."""
+        object.__setattr__(self, "_transform_dirty", True)
+        self._notify_bvh_dirty()
+
+    def __setattr__(self, name: str, value) -> None:
+        object.__setattr__(self, name, value)
+        if name in _SHAPE_ATTRS:
+            object.__setattr__(self, "_transform_dirty", True)
+            self._notify_bvh_dirty()
+        elif name == "_transform_dirty":
+            if value:
+                self._notify_bvh_dirty()
+        elif name == "aabb" or name == "mesh_data":
+            if self.__dict__.get("game_object") is not None:
+                self._notify_bvh_dirty()
 
     def set_bounds_data(self, sphere, obb, aabb, cylinder, mesh_data=None):
         self.sphere = sphere
@@ -290,6 +323,10 @@ class BoxCollider3D(Collider3D):
             center, axes, extents, amin, amax = _cy_box_bounds(
                 position, R, scale, lmin, lmax, center_offset, size_mul
             )
+            from engine.d3.physics.types import ColliderType
+            if int(getattr(self, "type", -1)) == int(ColliderType.MESH):
+                model = self.game_object.transform.get_model_matrix()
+                self.mesh_data = (_obj3d.mesh.vertices, _obj3d.mesh.faces, model)
             self.obb = (center, axes, extents)
             self.aabb = (amin, amax)
             self._transform_dirty = False

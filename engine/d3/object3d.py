@@ -29,7 +29,7 @@ class Object3D(Component):
     ):
         super().__init__()
         # ---------------- Geometry ----------------
-        self.mesh: Optional[trimesh.Trimesh] = None
+        self._trimesh: Optional[trimesh.Trimesh] = None
 
         self._local_min = None
         self._local_max = None
@@ -95,7 +95,9 @@ class Object3D(Component):
             # Ensure normals (trimesh computes lazily on .vertex_normals access)
             _ = self.mesh.vertex_normals
             self._mesh_key = ("geom", geometry_name)
+            self._bounds_cache = None
             self._transform_dirty = True
+            self._mark_colliders_dirty()
 
     def _load_with_trimesh(self, filename: str):
         loaded = trimesh.load(filename)
@@ -273,6 +275,34 @@ class Object3D(Component):
     # =========================================================================
     # Position properties
     # =========================================================================
+    def _mark_colliders_dirty(self) -> None:
+        """Mark any 3D colliders on this GameObject dirty after geometry changes."""
+        go = getattr(self, "game_object", None)
+        if go is None:
+            return
+        from engine.d3.physics.collider import Collider3D
+        for col in go.get_components(Collider3D):
+            col._mark_bounds_dirty()
+
+    @property
+    def mesh(self) -> Optional[trimesh.Trimesh]:
+        return getattr(self, "_trimesh", None)
+
+    @mesh.setter
+    def mesh(self, value: Optional[trimesh.Trimesh]):
+        self._trimesh = value
+        if value is not None and hasattr(value, "vertices") and len(value.vertices) > 0:
+            self._local_min = value.vertices.min(axis=0)
+            self._local_max = value.vertices.max(axis=0)
+            self._local_radius = np.linalg.norm(value.vertices, axis=1).max()
+        else:
+            self._local_min = None
+            self._local_max = None
+            self._local_radius = None
+        self._bounds_cache = None
+        self._transform_dirty = True
+        self._mark_colliders_dirty()
+
     @property
     def vertices(self):
         # Delegate to trimesh
@@ -289,6 +319,9 @@ class Object3D(Component):
         self._local_max = self.mesh.vertices.max(axis=0)
         self._local_radius = np.linalg.norm(self.mesh.vertices, axis=1).max()
         self._mesh_key = None
+        self._bounds_cache = None
+        self._transform_dirty = True
+        self._mark_colliders_dirty()
     
     # =========================================================================
     # Appearance properties

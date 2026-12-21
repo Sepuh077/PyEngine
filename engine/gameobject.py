@@ -212,6 +212,9 @@ class GameObject:
             inv = getattr(scene, 'invalidate_light_cache', None)
             if inv is not None:
                 inv()
+            inv_c = getattr(scene, 'invalidate_component_caches', None)
+            if inv_c is not None:
+                inv_c()
         component.on_attach()
         return component
 
@@ -342,6 +345,9 @@ class GameObject:
             inv = getattr(scene, 'invalidate_light_cache', None)
             if inv is not None:
                 inv()
+            inv_c = getattr(scene, 'invalidate_component_caches', None)
+            if inv_c is not None:
+                inv_c()
         return True
 
     def start_coroutine(self, routine: Generator) -> Generator:
