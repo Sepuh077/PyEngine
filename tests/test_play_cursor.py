@@ -360,7 +360,7 @@ def test_editor_window_play_cursor(tmp_path):
     env["PYENGINE_PURE_PYTHON"] = "1"
     env["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
     result = subprocess.run(
-        [sys.executable, "-m", "engine.cli", "startproject", "--fps", "CursorArena"],
+        [sys.executable, "-m", "engine.cli", "startproject", "--fps", "--no-venv", "CursorArena"],
         cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr

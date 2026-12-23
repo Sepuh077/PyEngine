@@ -6,6 +6,7 @@ Usage:
     pyengine --2d startproject <name>    Create a new 2D project
     pyengine startproject --fps <name>    Create a first-person shooter project
     pyengine --fps startproject <name>    Create a first-person shooter project
+    pyengine startproject --no-venv <name>    Create a project without a .venv
     pyengine build                  Build executable
     pyengine run                    Run the project
     pyengine editor                 Launch the editor
@@ -31,10 +32,18 @@ if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
 import argparse
+import base64
+import hashlib
+import json
+import re
 import shutil
 import subprocess
+import zipfile
+from importlib import metadata
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 
 # ============================================================================
@@ -209,6 +218,9 @@ INITIAL_SCENE = "main:MainScene"
 REQUIREMENTS_TXT_TEMPLATE = """# PyEngine Game Dependencies
 # Install with: pip install -r requirements.txt
 
+# PyEngine
+{engine_requirement}
+
 # Core PyEngine Dependencies
 pygame>=2.6.0
 numpy>=1.20.0
@@ -237,6 +249,7 @@ description = "A game built with PyEngine"
 requires-python = ">=3.8"
 
 dependencies = [
+    "{engine_dependency}",
     "pygame>=2.6.0",
     "numpy>=1.20.0",
     "pillow>=11.0.0",
@@ -272,14 +285,15 @@ A 3D game built with PyEngine.
 
 ### Installation
 
-1. Create a virtual environment (recommended):
+1. Activate the project virtual environment (.venv), which startproject created:
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\\Scripts\\activate
+   source .venv/bin/activate  # On Windows: .venv\\Scripts\\activate
    ```
 
-2. Install dependencies:
+2. If .venv is missing, create it and install PyEngine and the dependencies:
    ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # On Windows: .venv\\Scripts\\activate
    pip install -r requirements.txt
    ```
 
@@ -543,14 +557,15 @@ A 2D game built with PyEngine (2D engine).
 
 ### Installation
 
-1. Create a virtual environment (recommended):
+1. Activate the project virtual environment (.venv), which startproject created:
    ```bash
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\\Scripts\\activate
+   source .venv/bin/activate  # On Windows: .venv\\Scripts\\activate
    ```
 
-2. Install dependencies:
+2. If .venv is missing, create it and install PyEngine and the dependencies:
    ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # On Windows: .venv\\Scripts\\activate
    pip install -r requirements.txt
    ```
 
@@ -755,10 +770,10 @@ wheels/
 *.egg
 
 # Virtual environments
+.venv/
 venv/
 ENV/
 env/
-.venv
 
 # IDE
 .vscode/
@@ -816,7 +831,471 @@ def _copy_fps_template(project_path: Path, project_name: str) -> None:
         print(f"  Created {rel.as_posix()}")
 
 
-def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d: bool = False, fps: bool = False) -> Path:
+
+# ============================================================================
+# PROJECT VIRTUAL ENVIRONMENT
+# ============================================================================
+
+PROJECT_VENV_DIR = ".venv"
+_UPSTREAM_REPO_URL = "https://github.com/Sepuh077/3D-engine.git"
+
+
+class ProjectVenvError(RuntimeError):
+    """Raised when the project virtual environment cannot be created or filled."""
+
+
+def _is_pyengine_checkout(root: Path) -> bool:
+    """True when root is a PyEngine source checkout."""
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file() or not (root / "engine" / "__init__.py").is_file():
+        return False
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return re.search(r"""(?m)^name\s*=\s*['"]pyengine['"]""", text) is not None
+
+
+def _file_url(path: Path) -> str:
+    return Path(path).resolve().as_uri()
+
+
+def _url_to_path(url: str) -> Optional[Path]:
+    parsed = urlparse(url)
+    if parsed.scheme != "file":
+        return None
+    path = url2pathname(parsed.path)
+    if parsed.netloc and parsed.netloc != "localhost":
+        path = "//" + parsed.netloc + path
+    return Path(path)
+
+
+def _dist_name(dist) -> str:
+    try:
+        name = dist.metadata["Name"] or ""
+    except Exception:
+        return ""
+    return re.sub(r"[-_.]+", "-", str(name)).lower()
+
+
+def _installed_pyengine():
+    """Return the distribution that provides the engine package running this CLI."""
+    engine_dir = Path(_engine_pkg_dir).resolve()
+    found = []
+    try:
+        candidates = list(metadata.distributions())
+    except Exception:
+        candidates = []
+    for dist in candidates:
+        if _dist_name(dist) != "pyengine":
+            continue
+        found.append(dist)
+        try:
+            located = Path(str(dist.locate_file("engine"))).resolve()
+        except Exception:
+            continue
+        if located == engine_dir:
+            return dist
+    if found:
+        return found[0]
+    try:
+        return metadata.distribution("pyengine")
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _direct_url(dist) -> Dict[str, Any]:
+    try:
+        raw = dist.read_text("direct_url.json")
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _vcs_requirement(url: str, vcs_info: Dict[str, Any], subdirectory: Optional[str]) -> str:
+    vcs = vcs_info.get("vcs") or "git"
+    if "+" not in url.split(":", 1)[0]:
+        url = vcs + "+" + url
+    commit = vcs_info.get("commit_id") or vcs_info.get("requested_revision")
+    if commit:
+        url = url + "@" + str(commit)
+    if subdirectory:
+        url = url + "#subdirectory=" + str(subdirectory)
+    return "pyengine @ " + url
+
+
+_SNAPSHOT_DIR = ".pyengine"
+_pending_engine_snapshot = None
+
+
+def _wheel_tag_set(dist) -> Optional[str]:
+    try:
+        raw = dist.read_text("WHEEL")
+    except Exception:
+        raw = None
+    if not raw:
+        return None
+    pythons, abis, platforms = [], [], []
+    for line in raw.splitlines():
+        if not line.lower().startswith("tag:"):
+            continue
+        parts = line.split(":", 1)[1].strip().split("-")
+        if len(parts) != 3:
+            continue
+        for bucket, value in zip((pythons, abis, platforms), parts):
+            for item in value.split("."):
+                if item and item not in bucket:
+                    bucket.append(item)
+    if not pythons:
+        return None
+    return "-".join(".".join(bucket) for bucket in (pythons, pythons and abis, platforms))
+
+
+def _distribution_files(dist):
+    try:
+        files = dist.files
+    except Exception:
+        return []
+    return list(files or [])
+
+
+def _snapshot_entries(dist):
+    files = _distribution_files(dist)
+    if not files:
+        return None
+    entries = []
+    dist_info = None
+    has_engine = False
+    for item in files:
+        rel = Path(str(item).replace(chr(92), "/"))
+        parts = tuple(part for part in rel.parts if part not in (".", ""))
+        if rel.is_absolute() or ".." in parts or not parts:
+            continue
+        if "__pycache__" in parts or rel.suffix in (".pyc", ".pyo"):
+            continue
+        if parts[0].endswith(".dist-info"):
+            dist_info = parts[0]
+            if rel.name in ("RECORD", "RECORD.jws", "RECORD.p7s", "INSTALLER", "REQUESTED", "direct_url.json"):
+                continue
+        if parts[0].startswith("__editable__") or parts[0].endswith(".pth"):
+            return None
+        try:
+            src = Path(str(dist.locate_file(item)))
+        except Exception:
+            return None
+        if not src.is_file():
+            continue
+        arcname = "/".join(parts)
+        if arcname == "engine/__init__.py":
+            has_engine = True
+        entries.append((arcname, src))
+    if not has_engine or dist_info is None:
+        return None
+    return entries, dist_info
+
+
+def _snapshot_name(dist) -> Optional[str]:
+    tags = _wheel_tag_set(dist)
+    if not tags:
+        return None
+    try:
+        version = str(dist.version or "").strip()
+    except Exception:
+        return None
+    if not version or _snapshot_entries(dist) is None:
+        return None
+    return "pyengine-" + version + "-" + tags + ".whl"
+
+
+def _write_installed_snapshot(dist, dest: Path) -> bool:
+    """Rebuild a wheel from the files of an already-installed PyEngine distribution."""
+    found = _snapshot_entries(dist)
+    if found is None:
+        return False
+    entries, dist_info = found
+    records = []
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    try:
+        with zipfile.ZipFile(str(tmp), "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for arcname, src in entries:
+                data = src.read_bytes()
+                archive.writestr(arcname, data)
+                digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+                records.append(arcname + ",sha256=" + digest + "," + str(len(data)))
+            record_name = dist_info + "/RECORD"
+            records.append(record_name + ",,")
+            archive.writestr(record_name, chr(10).join(records) + chr(10))
+        tmp.replace(dest)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def _upstream_tag(version: str) -> Optional[str]:
+    """Return an upstream tag named after this version, if one exists."""
+    if not version:
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--tags", _UPSTREAM_REPO_URL],
+            capture_output=True, text=True, timeout=15, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    tags = set()
+    for line in (result.stdout or "").splitlines():
+        if "refs/tags/" not in line:
+            continue
+        tag = line.split("refs/tags/", 1)[1].strip()
+        if tag.endswith("^{}"):
+            tag = tag[:-3]
+        tags.add(tag)
+    for candidate in ("v" + version, version):
+        if candidate in tags:
+            return candidate
+    return None
+
+
+def _fallback_upstream_requirement(dist) -> str:
+    version = ""
+    try:
+        version = str(dist.version or "").strip()
+    except Exception:
+        version = ""
+    tag = _upstream_tag(version)
+    if tag:
+        return "pyengine @ git+" + _UPSTREAM_REPO_URL + "@" + tag
+    return "pyengine @ git+" + _UPSTREAM_REPO_URL
+
+
+def engine_requirement(project_path: Optional[Path] = None) -> str:
+    """Return the requirements.txt entry that installs this PyEngine.
+
+    A local source checkout is installed in editable mode. An installed
+    package is installed again from the same source and version.
+    """
+    global _pending_engine_snapshot
+    _pending_engine_snapshot = None
+    root = Path(_project_root).resolve()
+    if _is_pyengine_checkout(root):
+        return "-e " + _file_url(root)
+
+    dist = _installed_pyengine()
+    if dist is None:
+        raise ProjectVenvError(
+            "Could not find the PyEngine installation that is running this command."
+        )
+
+    try:
+        installed_root = Path(str(dist.locate_file(""))).resolve()
+    except Exception:
+        installed_root = None
+    if installed_root is not None and _is_pyengine_checkout(installed_root):
+        return "-e " + _file_url(installed_root)
+
+    direct = _direct_url(dist)
+    url = direct.get("url")
+    subdirectory = direct.get("subdirectory")
+    if isinstance(url, str) and url:
+        vcs_info = direct.get("vcs_info")
+        if isinstance(vcs_info, dict):
+            return _vcs_requirement(url, vcs_info, subdirectory)
+
+        local = _url_to_path(url)
+        dir_info = direct.get("dir_info")
+        if isinstance(dir_info, dict):
+            if local is not None and local.is_dir() and _is_pyengine_checkout(local):
+                if dir_info.get("editable"):
+                    return "-e " + _file_url(local)
+                return "pyengine @ " + _file_url(local)
+            if local is None:
+                return "pyengine @ " + url
+        elif isinstance(direct.get("archive_info"), dict):
+            if local is None or local.exists():
+                suffix = ("#subdirectory=" + str(subdirectory)) if subdirectory else ""
+                return "pyengine @ " + url + suffix
+
+    # No usable recorded origin. Prefer the distribution that is already
+    # installed, so the new project gets this same PyEngine version.
+    snapshot = _snapshot_name(dist)
+    if snapshot:
+        _pending_engine_snapshot = (dist, snapshot)
+        return _SNAPSHOT_DIR + "/" + snapshot
+
+    # The installed files cannot be reused. PyPI's "pyengine" is an
+    # unrelated project, so install this PyEngine from its repository.
+    return _fallback_upstream_requirement(dist)
+
+
+def _materialize_engine_snapshot(project_path: Path) -> None:
+    """Write the pending installed-distribution wheel into the new project."""
+    global _pending_engine_snapshot
+    pending = _pending_engine_snapshot
+    _pending_engine_snapshot = None
+    if not pending:
+        return
+    dist, snapshot = pending
+    dest = Path(project_path) / _SNAPSHOT_DIR / snapshot
+    if not _write_installed_snapshot(dist, dest):
+        raise ProjectVenvError(
+            "Could not copy the installed PyEngine distribution into the new project."
+        )
+
+
+def _dependency_requirement(requirement: str, project_path: Optional[Path] = None) -> str:
+    """Convert a requirements.txt entry into a PEP 621 dependency string."""
+    if requirement.startswith("-e "):
+        return "pyengine @ " + requirement[3:].strip()
+    if requirement.startswith(_SNAPSHOT_DIR + "/"):
+        if project_path is not None:
+            return "pyengine @ " + _file_url(Path(project_path) / requirement)
+        return "pyengine @ " + requirement
+    return requirement
+
+
+def _prepare_engine_requirement(project_path: Path) -> str:
+    requirement = engine_requirement(project_path)
+    return requirement
+
+
+def _venv_python(venv_dir: Path) -> Path:
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def _clean_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):
+        env.pop(name, None)
+    env.pop("PYENGINE_REUSE_EXTENSIONS", None)
+    return env
+
+
+def _install_env(project_path: Path) -> Dict[str, str]:
+    env = _clean_env()
+    requirements = Path(project_path) / "requirements.txt"
+    try:
+        text = requirements.read_text(encoding="utf-8")
+    except OSError:
+        return env
+    editable = any(line.strip().startswith("-e ") for line in text.splitlines())
+    if editable:
+        # The running CLI may have loaded the checkout's Cython extensions.
+        # Reuse them instead of trying to replace binaries that are in use.
+        env["PYENGINE_REUSE_EXTENSIONS"] = "1"
+    return env
+
+
+def _run_venv_command(cmd: List[str], cwd: Path) -> None:
+    try:
+        result = subprocess.run(cmd, cwd=str(cwd), env=_install_env(cwd))
+    except OSError as exc:
+        raise ProjectVenvError(f"Could not run {' '.join(cmd)}: {exc}") from exc
+    if result.returncode != 0:
+        raise ProjectVenvError(
+            f"Command failed with exit code {result.returncode}: {' '.join(cmd)}"
+        )
+
+
+def _activation_lines() -> List[str]:
+    return [
+        "  Windows: .venv\\Scripts\\activate",
+        "  Unix:    source .venv/bin/activate",
+    ]
+
+
+def _print_activation() -> None:
+    print("  Activate the project virtual environment:")
+    for line in _activation_lines():
+        print("  " + line)
+
+
+def setup_project_venv(project_path: Path) -> Path:
+    """Create project_path/.venv and install PyEngine and its dependencies."""
+    project_path = Path(project_path).resolve()
+    venv_dir = project_path / PROJECT_VENV_DIR
+    print(f"\nCreating virtual environment in {PROJECT_VENV_DIR}...")
+    try:
+        _run_venv_command([sys.executable, "-m", "venv", str(venv_dir)], project_path)
+        venv_python = _venv_python(venv_dir)
+        if not venv_python.is_file():
+            raise ProjectVenvError(f"Virtual environment Python was not created: {venv_python}")
+
+        print("Installing PyEngine into the project virtual environment...")
+        _run_venv_command(
+            [str(venv_python), "-m", "pip", "install", "--disable-pip-version-check",
+             "-r", str(project_path / "requirements.txt")],
+            project_path,
+        )
+
+        check = subprocess.run(
+            [str(venv_python), "-c", "import engine; print(engine.__file__)"],
+            cwd=str(project_path), env=_clean_env(), capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        if check.returncode != 0:
+            detail = (check.stderr or check.stdout or "").strip()
+            raise ProjectVenvError(
+                "PyEngine was installed, but the new virtual environment cannot import engine."
+                + (f"\n{detail}" if detail else "")
+            )
+    except ProjectVenvError:
+        raise
+    except OSError as exc:
+        raise ProjectVenvError(str(exc)) from exc
+    print("  PyEngine is installed in .venv")
+    return venv_dir
+
+
+def _fail_project_venv(project_path: Path, error: Exception) -> None:
+    venv_dir = Path(project_path) / PROJECT_VENV_DIR
+    print(f"\nError: Could not set up the project virtual environment.", file=sys.stderr)
+    print(f"  {error}", file=sys.stderr)
+    print(f"The project files were created in {Path(project_path).absolute()}, but the project is not ready.", file=sys.stderr)
+    print("Fix the problem above, then finish the setup:", file=sys.stderr)
+    print(f"  cd {Path(project_path).name}", file=sys.stderr)
+    print(f"  python -m venv {PROJECT_VENV_DIR}", file=sys.stderr)
+    for line in _activation_lines():
+        print(line, file=sys.stderr)
+    print("  pip install -r requirements.txt", file=sys.stderr)
+    print("Or rerun with --no-venv to skip creating a virtual environment.", file=sys.stderr)
+    if venv_dir.exists():
+        shutil.rmtree(venv_dir, ignore_errors=True)
+    sys.exit(1)
+
+
+def _print_next_steps(project_name: str, created_venv: bool, fps: bool) -> None:
+    print("\nNext steps:")
+    print(f"  cd {project_name}")
+    if not created_venv:
+        print(f"  python -m venv {PROJECT_VENV_DIR}")
+    _print_activation()
+    if not created_venv:
+        print("  pip install -r requirements.txt")
+    if fps:
+        print("  pyengine editor     # Open scenes/main.scene in the editor")
+        print("  pyengine run        # Play the first-person arena")
+    else:
+        print("  pyengine run        # Run the game")
+        print("  pyengine build      # Build executable")
+
+def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d: bool = False, fps: bool = False, create_venv: bool = True) -> Path:
     """
     Create a new PyEngine project with the given name.
 
@@ -825,6 +1304,7 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
         target_dir: Directory where project will be created (default: current directory)
         use_2d: If True, create a 2D project using the 2D engine instead of 3D
         fps: If True, create a first-person shooter project whose scene is stored in scenes/main.scene
+    create_venv: If True, create .venv in the project and install PyEngine into it
 
     Returns:
         Path to the created project directory
@@ -842,10 +1322,21 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
         print(f"Error: Directory '{project_path}' already exists.")
         sys.exit(1)
 
+    try:
+        engine_req = engine_requirement(project_path)
+    except ProjectVenvError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     # Create directory structure
     print(f"Creating project '{project_name}'...")
 
     project_path.mkdir(parents=True)
+    try:
+        _materialize_engine_snapshot(project_path)
+    except ProjectVenvError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
     (project_path / "assets").mkdir()
     (project_path / "scenes").mkdir()
     (project_path / "scripts").mkdir()
@@ -861,18 +1352,12 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
             ("build.py", BUILD_PY_TEMPLATE),
             (".gitignore", GITIGNORE_TEMPLATE),
         ):
-            (project_path / filename).write_text(template.format(project_name=project_name), encoding="utf-8")
+            (project_path / filename).write_text(_render_template(template, project_name, engine_req, project_path), encoding="utf-8")
             print(f"  Created {filename}")
         if os.name != "nt":
             build_py = project_path / "build.py"
             build_py.chmod(build_py.stat().st_mode | 0o111)
-        print(f"\nFPS Project '{project_name}' created successfully!")
-        print(f"  Location: {project_path.absolute()}")
-        print("\nNext steps:")
-        print(f"  cd {project_name}")
-        print("  pip install -r requirements.txt")
-        print("  pyengine editor     # Open scenes/main.scene in the editor")
-        print("  pyengine run        # Play the first-person arena")
+        _finish_project(project_path, project_name, "FPS", create_venv, fps=True)
         print("\nThis is a first-person starter. The arena is stored in scenes/main.scene.")
         return project_path
 
@@ -903,7 +1388,7 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
     for filename, template in files_to_create:
         filepath = project_path / filename
         filepath.parent.mkdir(parents=True, exist_ok=True)
-        content = template.format(project_name=project_name)
+        content = _render_template(template, project_name, engine_req, project_path)
         filepath.write_text(content, encoding="utf-8")
         print(f"  Created {filename}")
 
@@ -912,17 +1397,30 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
         build_py = project_path / "build.py"
         build_py.chmod(build_py.stat().st_mode | 0o111)
 
-    print(f"\n{engine_label} Project '{project_name}' created successfully!")
-    print(f"  Location: {project_path.absolute()}")
-    print(f"\nNext steps:")
-    print(f"  cd {project_name}")
-    print(f"  pip install -r requirements.txt")
-    print(f"  pyengine run        # Run the game")
-    print(f"  pyengine build      # Build executable")
+    _finish_project(project_path, project_name, engine_label, create_venv, fps=False)
     if use_2d:
         print(f"\nThis is a 2D project. Use engine.d2 (Window2D, Scene2D, Object2D, etc.)")
 
     return project_path
+
+
+def _render_template(template: str, project_name: str, engine_req: str, project_path: Optional[Path] = None) -> str:
+    return template.format(
+        project_name=project_name,
+        engine_requirement=engine_req,
+        engine_dependency=_dependency_requirement(engine_req, project_path),
+    )
+
+
+def _finish_project(project_path: Path, project_name: str, label: str, create_venv: bool, fps: bool) -> None:
+    if create_venv:
+        try:
+            setup_project_venv(project_path)
+        except ProjectVenvError as exc:
+            _fail_project_venv(project_path, exc)
+    print(f"\n{label} Project '{project_name}' created successfully!")
+    print(f"  Location: {project_path.absolute()}")
+    _print_next_steps(project_name, create_venv, fps)
 
 
 def cmd_build(args) -> None:
@@ -1011,6 +1509,7 @@ Examples:
   pyengine startproject --2d mygame      Create a new 2D project called 'mygame'
   pyengine startproject --fps mygame     Create a first-person shooter project
   pyengine --fps startproject mygame     Create a first-person shooter project
+  pyengine startproject --no-venv mygame Create a project without its own .venv
   pyengine run                           Run the current project
   pyengine build                         Build executable
   pyengine editor                        Launch the editor
@@ -1037,6 +1536,12 @@ Examples:
         action="store_true",
         dest="global_fps",
         help="Create a first-person shooter project with startproject (scene stored in scenes/main.scene)",
+    )
+    parser.add_argument(
+        "--no-venv",
+        action="store_true",
+        dest="global_no_venv",
+        help="Do not create a .venv in the new project with startproject",
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -1066,6 +1571,12 @@ Examples:
         dest="fps",
         action="store_true",
         help="Create a first-person shooter project. The arena is stored in scenes/main.scene with colliders and scripts attached, so the editor shows the built scene",
+    )
+    startproject_parser.add_argument(
+        "--no-venv",
+        dest="no_venv",
+        action="store_true",
+        help="Do not create a .venv in the new project or install PyEngine into it",
     )
 
     # build command
@@ -1131,7 +1642,8 @@ Examples:
         fps = getattr(args, "fps", False) or getattr(args, "global_fps", False)
         if use_2d and fps:
             parser.error("--fps and --2d cannot be used together")
-        create_project(args.name, args.directory, use_2d, fps=fps)
+        no_venv = getattr(args, "no_venv", False) or getattr(args, "global_no_venv", False)
+        create_project(args.name, args.directory, use_2d, fps=fps, create_venv=not no_venv)
     elif args.command == "build":
         cmd_build(args)
     elif args.command == "run":

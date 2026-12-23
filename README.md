@@ -120,6 +120,7 @@ pyengine startproject mygame      # scaffold a 3D project
 pyengine --2d startproject my2d  # scaffold a 2D project
 pyengine startproject --fps myfps # scaffold a first-person shooter project
 pyengine --fps startproject myfps # same starter, flag before the command
+pyengine startproject --no-venv mygame # skip the project's own .venv
 cd mygame
 pyengine run
 pyengine editor
@@ -133,6 +134,7 @@ Scaffold layout:
 
 ```
 mygame/
+  .venv/
   main.py
   settings.py
   requirements.txt
@@ -143,6 +145,28 @@ mygame/
   scripts/
   .gitignore
 ```
+
+### Project virtual environment
+
+`pyengine startproject` creates a `.venv` inside the new project and installs PyEngine and its dependencies from the generated `requirements.txt`. This applies to the default 3D project, `--2d`, and `--fps`.
+
+Activate it before running the game:
+
+```bash
+source .venv/bin/activate          # Unix
+.venv\Scripts\activate            # Windows
+```
+
+Pass `--no-venv` before or after `startproject` to skip this and reuse an environment you already have:
+
+```bash
+pyengine startproject --no-venv mygame
+pyengine --no-venv startproject mygame
+```
+
+When `startproject` runs from a local PyEngine checkout, `requirements.txt` installs that checkout in editable mode. When PyEngine is an installed package, the new project reuses the source that package was installed from. If that package has no recorded source, `startproject` copies the installed distribution into the project as a wheel under `.pyengine/`. The project's `.gitignore` ignores `.venv/`.
+
+If creating the environment or installing PyEngine fails, `startproject` removes the incomplete `.venv` and exits with an error. The project files stay in place.
 
 ### First-person starter
 

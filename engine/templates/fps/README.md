@@ -4,9 +4,20 @@ A first-person shooter starter built with PyEngine.
 
 ## Getting Started
 
-    pip install -r requirements.txt
+`pyengine startproject` creates a `.venv` in this project and installs PyEngine there.
+Activate it, then run the game:
+
+    .venv\Scripts\activate
+    source .venv/bin/activate
     pyengine run
     pyengine editor
+
+If you created the project with `--no-venv`, create the environment yourself:
+
+    python -m venv .venv
+    .venv\Scripts\activate
+    source .venv/bin/activate
+    pip install -r requirements.txt
 
 ## Scene
 

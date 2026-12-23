@@ -47,6 +47,24 @@ class OptionalBuildExt(_build_ext):
     not try to copy missing ``.so`` / ``.pyd`` files.
     """
 
+    def copy_file(self, infile, outfile, *args, **kwargs):
+        # On Windows a loaded .pyd cannot be replaced. Keep the existing binary.
+        # Only startproject's editable install sets this, so normal builds still replace binaries.
+        if (
+            os.environ.get("PYENGINE_REUSE_EXTENSIONS") == "1"
+            and os.path.isfile(outfile)
+            and outfile.endswith((".pyd", ".so", ".dylib"))
+        ):
+            try:
+                return super().copy_file(infile, outfile, *args, **kwargs)
+            except OSError as exc:
+                print(
+                    f"[pyengine] Warning: could not replace {outfile} ({exc}); keeping existing binary.",
+                    file=sys.stderr,
+                )
+                return outfile, False
+        return super().copy_file(infile, outfile, *args, **kwargs)
+
     def build_extensions(self):
         self.check_extensions_list(self.extensions)
         successful = []
@@ -134,6 +152,15 @@ def _python_headers_available() -> bool:
     return False
 
 
+def _existing_inplace_extension(mod_name: str) -> bool:
+    """True when an in-place binary for this interpreter already exists."""
+    import sysconfig
+    suffix = sysconfig.get_config_var("EXT_SUFFIX") or ""
+    if not suffix:
+        return False
+    return (CYTHON_DIR / (mod_name + suffix)).is_file()
+
+
 def get_extensions():
     """Return a list of Extension objects for every discovered Cython module.
 
@@ -161,6 +188,18 @@ def get_extensions():
         cythonize = None
 
     modules = discover_cython_modules()
+    if os.environ.get("PYENGINE_REUSE_EXTENSIONS") == "1":
+        # startproject installs this checkout editable while the CLI may have
+        # the in-place extensions loaded. Keep those binaries as they are.
+        kept = [m for m in modules if _existing_inplace_extension(m)]
+        if kept:
+            print(
+                f"[pyengine] Reusing {len(kept)} existing Cython extension(s).",
+                file=sys.stderr,
+            )
+        modules = [m for m in modules if m not in kept]
+        if not modules:
+            return []
     if not modules:
         print(
             f"[pyengine] No Cython sources found under {CYTHON_DIR}/ "

@@ -31,7 +31,7 @@ def _cli(cwd: Path, *args: str) -> subprocess.CompletedProcess:
 @pytest.fixture(scope="module")
 def fps_project(tmp_path_factory) -> Path:
     base = tmp_path_factory.mktemp("fps")
-    result = _cli(base, "startproject", "--fps", "StarterArena")
+    result = _cli(base, "startproject", "--fps", "--no-venv", "StarterArena")
     assert result.returncode == 0, result.stdout + result.stderr
     return base / "StarterArena"
 
@@ -88,19 +88,19 @@ def test_cli_fps_substitutes_placeholders(fps_project):
 
 
 def test_cli_fps_flag_before_command(tmp_path):
-    result = _cli(tmp_path, "--fps", "startproject", "BeforeFlag")
+    result = _cli(tmp_path, "--fps", "startproject", "--no-venv", "BeforeFlag")
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "BeforeFlag" / "scenes" / "main.scene").is_file()
 
 
 def test_cli_fps_and_2d_conflict(tmp_path):
-    result = _cli(tmp_path, "startproject", "--fps", "--2d", "Both")
+    result = _cli(tmp_path, "startproject", "--fps", "--2d", "--no-venv", "Both")
     assert result.returncode != 0
     assert not (tmp_path / "Both").exists()
 
 
 def test_default_startproject_is_not_fps(tmp_path):
-    result = _cli(tmp_path, "startproject", "Plain")
+    result = _cli(tmp_path, "startproject", "--no-venv", "Plain")
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "Plain" / "scripts" / "fps_player.py").exists()
 
