@@ -3493,8 +3493,15 @@ class Window3D(WindowBase):
         return
 
     def _draw_editor_colliders(self):
+        """Draw collider wireframes for the selected objects only."""
         from engine.d3.physics import Collider3D
-        for obj in self._active_objects():
+        selected = getattr(self, "editor_selected_objects", None) or ()
+        if not selected:
+            return
+        active = {id(obj) for obj in self._active_objects()}
+        for obj in selected:
+            if obj is None or id(obj) not in active:
+                continue
             if obj.get_components(Collider3D):
                 self.draw_collider(obj, color=(1.0, 0.0, 0.0), line_width=1.5)
 

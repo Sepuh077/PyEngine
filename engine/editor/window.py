@@ -53,8 +53,8 @@ from engine.editor.mixins import (
     SceneIoMixin,
 )
 from engine.editor.scene import EditorScene, EditorScene2D
-from engine.editor.gizmo import TranslateGizmo, TranslateGizmo2D, AXIS_NONE
-from engine.editor.widgets import NoWheelSpinBox, NoWheelIntSpinBox, NoWheelSlider
+from engine.editor.gizmo import TranslateGizmo, TranslateGizmo2D, AXIS_NONE, MODE_TRANSLATE, MODE_ROTATE, MODE_SCALE
+from engine.editor.widgets import NoWheelSpinBox, NoWheelIntSpinBox, NoWheelSlider, NoWheelComboBox, install_inspector_wheel_guard
 from engine.editor.console import ConsoleWidget
 from engine.editor.project_browser import FileIconView
 from engine.editor.hierarchy import HierarchyTreeWidget
@@ -65,6 +65,7 @@ __all__ = [
     "NoWheelSpinBox",
     "NoWheelIntSpinBox",
     "NoWheelSlider",
+    "NoWheelComboBox",
     "ConsoleWidget",
     "FileIconView",
     "HierarchyTreeWidget",
@@ -324,6 +325,24 @@ class EditorWindow(
         # Note: Play, Pause, Stop buttons are now in the viewport (top-center)
         # The nudge buttons (X-/+, Y-/+, Z-/+) have been removed for cleaner UI
 
+        self._gizmo_mode_actions = {}
+        mode_group = QtGui.QActionGroup(self)
+        mode_group.setExclusive(True)
+        for mode, label, tip in (
+            (MODE_TRANSLATE, "Move", "Move (W)"),
+            (MODE_ROTATE, "Rotate", "Rotate (E)"),
+            (MODE_SCALE, "Scale", "Scale (R)"),
+        ):
+            action = QtGui.QAction(label, self)
+            action.setCheckable(True)
+            action.setToolTip(tip)
+            action.setChecked(mode == MODE_TRANSLATE)
+            action.triggered.connect(lambda checked=False, m=mode: self._set_gizmo_mode(m))
+            mode_group.addAction(action)
+            toolbar.addAction(action)
+            self._gizmo_mode_actions[mode] = action
+        self._gizmo_mode = MODE_TRANSLATE
+
     def _add_toolbar_button(self, toolbar: QtWidgets.QToolBar, label: str, callback) -> QtGui.QAction:
         action = QtGui.QAction(label, self)
         action.triggered.connect(callback)
@@ -475,7 +494,7 @@ class EditorWindow(
         content_layout.addWidget(self._prefab_source_label)
 
         # Tag field - dropdown with existing tags + ability to add new
-        self._inspector_tag = QtWidgets.QComboBox(content)
+        self._inspector_tag = NoWheelComboBox(content)
         self._inspector_tag.setEditable(True)
         self._inspector_tag.setInsertPolicy(QtWidgets.QComboBox.InsertPolicy.InsertAtBottom)
         self._inspector_tag.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
@@ -547,6 +566,8 @@ class EditorWindow(
 
         scroll.setWidget(content)
         layout.addWidget(scroll)
+        self._inspector_scroll = scroll
+        self._inspector_wheel_guard = install_inspector_wheel_guard(scroll)
         self._inspector_dock.setWidget(panel)
 
     def _show_add_component_menu(self) -> None:
@@ -1241,15 +1262,28 @@ class EditorWindow(
             return
 
         # Left-click: check for gizmo hit first
+        self._pending_select_click = None
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self._window:
             mx, my = self._viewport_mouse_to_pixels(event)
             selected = self._selection.game_objects
-            if selected:
+            gizmo_visible = getattr(self._window, "editor_show_gizmo", True)
+            if selected and gizmo_visible:
                 axis = self._translate_gizmo.hit_test(mx, my, self._window, selected)
                 if axis != AXIS_NONE:
-                    self._translate_gizmo.begin_drag(axis, mx, my, selected)
+                    self._translate_gizmo.begin_drag(axis, mx, my, selected, self._window)
                     self._viewport.setCursor(QtCore.Qt.CursorShape.ClosedHandCursor)
                     return
+            # Remember a left press; the release decides whether it was a click.
+            modifiers = event.modifiers() if hasattr(event, "modifiers") else QtCore.Qt.KeyboardModifier.NoModifier
+            buttons = event.buttons() if hasattr(event, "buttons") else event.button()
+            other_buttons = buttons & ~QtCore.Qt.MouseButton.LeftButton
+            camera_busy = bool(self._camera_control.get("orbiting") or self._camera_control.get("panning"))
+            if not other_buttons and not camera_busy and not (modifiers & QtCore.Qt.KeyboardModifier.AltModifier):
+                self._pending_select_click = {
+                    "pos": (mx, my),
+                    "additive": bool(modifiers & (QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.KeyboardModifier.ShiftModifier)),
+                    "moved": False,
+                }
 
         # Use 2D pan navigation for 2D editor / 2D scenes (RMB/MMB = pan, never rotate)
         if self._is_using_2d_navigation():
@@ -1300,12 +1334,23 @@ class EditorWindow(
 
         # End gizmo drag on left-button release
         if event.button() == QtCore.Qt.MouseButton.LeftButton and self._translate_gizmo.is_dragging:
-            self._translate_gizmo.end_drag()
+            self._pending_select_click = None
+            self._finish_gizmo_drag()
             self._viewport.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
             # Sync inspector with new positions
             self._update_inspector_fields()
             self._mark_scene_dirty()
             return
+
+        if event.button() == QtCore.Qt.MouseButton.LeftButton:
+            pending = getattr(self, "_pending_select_click", None)
+            self._pending_select_click = None
+            camera_busy = bool(self._camera_control.get("orbiting") or self._camera_control.get("panning"))
+            if pending is not None and not pending.get("moved") and not camera_busy and self._window:
+                mx, my = self._viewport_mouse_to_pixels(event)
+                px, py = pending["pos"]
+                if abs(mx - px) <= 4 and abs(my - py) <= 4:
+                    self._select_at_pixel(px, py, additive=pending.get("additive", False))
 
         if self._is_using_2d_navigation():
             if event.button() in (QtCore.Qt.MouseButton.RightButton, QtCore.Qt.MouseButton.MiddleButton):
@@ -1319,6 +1364,59 @@ class EditorWindow(
                 self._camera_control['panning'] = False
                 self._viewport.setCursor(QtCore.Qt.CursorShape.ArrowCursor)
         self._camera_control['last_mouse_pos'] = None
+
+    def _set_gizmo_mode(self, mode: str) -> None:
+        """Switch the viewport gizmo between move, rotate and scale."""
+        self._gizmo_mode = mode
+        gizmo = getattr(self, "_translate_gizmo", None)
+        if gizmo is not None and hasattr(gizmo, "set_mode"):
+            gizmo.set_mode(mode)
+        action = getattr(self, "_gizmo_mode_actions", {}).get(mode)
+        if action is not None and not action.isChecked():
+            action.setChecked(True)
+        if getattr(self, "_viewport", None) is not None:
+            self._viewport.update()
+
+    def _select_at_pixel(self, mx: int, my: int, additive: bool = False) -> None:
+        """Select the object under viewport pixel (mx, my); empty space deselects."""
+        from engine.editor.picking import pick_object
+        try:
+            hit = pick_object(self._window, mx, my)
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            return
+        if additive and hit is not None:
+            current = list(self._selection.game_objects)
+            if hit in current:
+                current.remove(hit)
+            else:
+                current.append(hit)
+            self._select_objects(current)
+        else:
+            self._select_object(hit)
+        self._viewport.update()
+
+    def _finish_gizmo_drag(self) -> None:
+        """End a gizmo drag and record it as one undoable change."""
+        gizmo = self._translate_gizmo
+        before = gizmo.snapshot_local() if hasattr(gizmo, "snapshot_local") else []
+        gizmo.end_drag()
+        undo = getattr(self, "_undo_manager", None)
+        if not before or undo is None:
+            return
+        from .undo import FieldChangeCommand, CompositeCommand
+        commands = []
+        for obj, (pos, rot, scl) in before:
+            tr = obj.transform
+            now_pos = tuple(float(v) for v in tr.position)
+            now_rot = tuple(float(v) for v in tr.rotation)
+            now_scl = tuple(float(v) for v in tr.scale_xyz)
+            for name, old_v, new_v in (("position", pos, now_pos), ("rotation", rot, now_rot), ("scale_xyz", scl, now_scl)):
+                if any(abs(a - b) > 1e-7 for a, b in zip(old_v, new_v)):
+                    commands.append(FieldChangeCommand(self, tr, name, old_v, new_v))
+        if commands:
+            undo.record(CompositeCommand(commands, "Transform"))
 
     def _on_mouse_moved(self, event: QtGui.QMouseEvent) -> None:
         """Handle mouse movement for camera control and gizmo."""
@@ -1361,6 +1459,12 @@ class EditorWindow(
             return
 
         mx, my = self._viewport_mouse_to_pixels(event)
+
+        pending = getattr(self, "_pending_select_click", None)
+        if pending is not None:
+            px, py = pending["pos"]
+            if abs(mx - px) > 4 or abs(my - py) > 4:
+                pending["moved"] = True
 
         # ── Gizmo drag update ──
         if self._translate_gizmo.is_dragging:
@@ -1475,6 +1579,15 @@ class EditorWindow(
                 self._on_play_escape()
             return
         if not self._playing or self._paused:
+            if not event.isAutoRepeat() and event.modifiers() == QtCore.Qt.KeyboardModifier.NoModifier:
+                mode_keys = {
+                    QtCore.Qt.Key.Key_W: MODE_TRANSLATE,
+                    QtCore.Qt.Key.Key_E: MODE_ROTATE,
+                    QtCore.Qt.Key.Key_R: MODE_SCALE,
+                }
+                mode = mode_keys.get(event.key())
+                if mode is not None and hasattr(self, "_set_gizmo_mode"):
+                    self._set_gizmo_mode(mode)
             return
 
         key = self._map_qt_key_to_pygame(event.key())
@@ -1648,6 +1761,7 @@ class EditorWindow(
             # Ensure 2D gizmo (only X/Y axes)
             if not isinstance(self._translate_gizmo, _Gizmo2D):
                 self._translate_gizmo = _Gizmo2D()
+                self._translate_gizmo.set_mode(getattr(self, "_gizmo_mode", MODE_TRANSLATE))
 
         # Ensure camera control state has 2D keys (cam_x/cam_y/zoom)
         if "cam_x" not in self._camera_control:
@@ -1698,6 +1812,7 @@ class EditorWindow(
         if new_mode == "2d":
             self._editor_camera = Camera2D(zoom=80.0)
             self._translate_gizmo = TranslateGizmo2D()
+            self._translate_gizmo.set_mode(getattr(self, "_gizmo_mode", MODE_TRANSLATE))
             self._force_2d_nav = True
             self._camera_control = {
                 'panning': False,
@@ -1710,6 +1825,7 @@ class EditorWindow(
             from engine.d3.camera import Camera3D
             self._editor_camera = Camera3D()
             self._translate_gizmo = TranslateGizmo()
+            self._translate_gizmo.set_mode(getattr(self, "_gizmo_mode", MODE_TRANSLATE))
             self._force_2d_nav = False
             self._camera_control = {
                 'orbiting': False,
@@ -3601,7 +3717,7 @@ class EditorWindow(
                 if type(c).__name__ == type(comp).__name__:
                     modes.append(getattr(c, 'collision_mode', CollisionMode.NORMAL))
                     break
-        mode_combo = QtWidgets.QComboBox()
+        mode_combo = NoWheelComboBox()
         for mode in CollisionMode:
             mode_combo.addItem(mode.name, mode.value)
         # Check if all modes are the same
@@ -4333,7 +4449,7 @@ class EditorWindow(
     def _create_enum_field(self, comp, field_name: str, field_info, current_value) -> QtWidgets.QComboBox:
         """Create a combo box for an enum field."""
         from enum import Enum
-        combo = QtWidgets.QComboBox()
+        combo = NoWheelComboBox()
         
         if field_info.enum_options:
             for value, label in field_info.enum_options:
@@ -4385,7 +4501,7 @@ class EditorWindow(
             
             # Create appropriate editor based on item type
             if item_type == float:
-                editor = QtWidgets.QDoubleSpinBox()
+                editor = NoWheelSpinBox()
                 editor.setRange(-10000.0, 10000.0)
                 editor.setSingleStep(0.1)
                 editor.setDecimals(2)
@@ -4394,7 +4510,7 @@ class EditorWindow(
                 else:
                     editor.setValue(0.0)
             elif item_type == int:
-                editor = QtWidgets.QSpinBox()
+                editor = NoWheelIntSpinBox()
                 editor.setRange(-10000, 10000)
                 if item_value is not None:
                     editor.setValue(int(item_value))
@@ -4501,7 +4617,7 @@ class EditorWindow(
 
     def _create_component_ref_field(self, comp, field_name: str, field_info, current_value) -> QtWidgets.QComboBox:
         """Create a combo box for selecting a component reference."""
-        combo = QtWidgets.QComboBox()
+        combo = NoWheelComboBox()
         
         # Add "None" option
         combo.addItem("(None)", None)
@@ -4565,7 +4681,7 @@ class EditorWindow(
 
     def _create_gameobject_ref_field(self, comp, field_name: str, field_info, current_value) -> QtWidgets.QComboBox:
         """Create a combo box for selecting a GameObject reference."""
-        combo = QtWidgets.QComboBox()
+        combo = NoWheelComboBox()
         
         # Add "None" option
         combo.addItem("(None)", None)
@@ -4714,7 +4830,7 @@ class EditorWindow(
         so_type = descriptor.scriptable_object_type if descriptor else None
         
         # Create combo box
-        combo = QtWidgets.QComboBox()
+        combo = NoWheelComboBox()
         combo.setMinimumWidth(150)
         
         # Add "None" option
@@ -5058,7 +5174,7 @@ class EditorWindow(
             return widget
         
         elif field_type == InspectorFieldType.ENUM:
-            combo = QtWidgets.QComboBox()
+            combo = NoWheelComboBox()
             current_index = 0
             for i, (val, label) in enumerate(field_info.enum_options or []):
                 combo.addItem(label, val)
@@ -5545,7 +5661,7 @@ class EditorWindow(
         layout.addRow("Cast Shadows", cast_shadows)
         box._cast_shadows_field = cast_shadows
         
-        shadow_res = QtWidgets.QComboBox()
+        shadow_res = NoWheelComboBox()
         shadow_res.addItems(["512", "1024", "2048", "4096"])
         shadow_res.setCurrentText(str(getattr(light, 'shadow_resolution', 1024)))
         shadow_res.currentTextChanged.connect(lambda text, l=light: setattr(l, 'shadow_resolution', int(text)))
@@ -5774,7 +5890,7 @@ class EditorWindow(
         
         # Collision mode dropdown
         from engine.d3.physics.types import CollisionMode
-        mode_combo = QtWidgets.QComboBox()
+        mode_combo = NoWheelComboBox()
         for mode in CollisionMode:
             mode_combo.addItem(mode.name, mode.value)
         # Set current value

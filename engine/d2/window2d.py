@@ -507,10 +507,6 @@ class Window2D(WindowBase):
 
         self._ctx.enable(moderngl.DEPTH_TEST)
 
-        # -- Editor gizmo overlay -----------------------------------------
-        if self.editor_show_gizmo and self._editor_gizmo and self.editor_selected_objects:
-            self._editor_gizmo.draw(self, self.editor_selected_objects)
-
         # -- Camera frustum visualisation ---------------------------------
         if self.editor_show_camera and self._current_scene:
             self._draw_camera_frustums(view4, proj)
@@ -519,6 +515,10 @@ class Window2D(WindowBase):
         # Only draw collider wireframes when in editor mode with colliders enabled
         if self.show_editor_overlays and self.editor_show_colliders:
             self._draw_editor_colliders()
+
+        # -- Editor gizmo overlay (last, so it stays on top of sprites and colliders) --
+        if self.editor_show_gizmo and self._editor_gizmo and self.editor_selected_objects:
+            self._editor_gizmo.draw(self, self.editor_selected_objects)
 
         # Restore full viewport after camera-specific content (for HUD etc.)
         try:
@@ -1025,11 +1025,15 @@ class Window2D(WindowBase):
     # =====================================================================
 
     def _draw_editor_colliders(self):
-        """Draw red wireframe outlines for Collider2D components (editor visualization)."""
+        """Draw red wireframe outlines for Collider2D components of selected objects."""
         scene = self._current_scene
         if not scene:
             return
-        objs = getattr(scene, "objects", []) or []
+        selected = getattr(self, "editor_selected_objects", None) or ()
+        if not selected:
+            return
+        active = {id(obj) for obj in (getattr(scene, "objects", []) or [])}
+        objs = [obj for obj in selected if obj is not None and id(obj) in active]
         if not objs:
             return
 
