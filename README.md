@@ -309,6 +309,68 @@ class Range(Scene3D):
 
 `create_shooter` is a first-person body plus `Health`, rifle / shotgun / rocket presets, and `Shooter` (fire, reload, switch). `hitscan()` and `apply_hit()` are public if you want a custom gun. See `examples/example_shooter.py`.
 
+### Crosshair
+
+Every `Shooter` has a `Crosshair`. Each weapon has a resting **base angle**
+(degrees) and a **style** (the sprite in the middle). Firing widens the
+crosshair, and it settles back to the base angle over time.
+
+| Weapon | Base angle | Style |
+| --- | --- | --- |
+| Sniper | 0.0° | `sniper` |
+| Pistol | 0.45° | `plus` |
+| Rifle | 1.15° | `cross` |
+| Shotgun | 4.0° | `brackets` |
+| Rocket | 1.7° | `target` |
+
+`Shooter.draw_hud(window)` draws the shooter's crosshair. Customize it per weapon:
+
+```python
+from engine.d3 import Crosshair, CrosshairStyle, register_crosshair_style
+
+shooter.current.set_crosshair(base_angle=0.0, style="sniper")
+shooter.weapons[1].set_crosshair(
+    base_angle=4.0, style="brackets",
+    bloom_per_shot=1.6, recovery_speed=4.0,
+    color=(0.9, 0.95, 1.0),
+)
+
+# Or tune the shooter's crosshair directly
+ch = shooter.crosshair
+ch.color = (1.0, 0.9, 0.4)
+ch.thickness = 3
+ch.arm_style = "x"          # cross, t, x, circle, brackets, none
+```
+
+Bundled styles: `dot`, `plus`, `cross`, `x`, `ring`, `scope`,
+`circle_cross`, `hex`, `brackets`, `circle`, `eye`, `diamond`,
+`target`, `chevron`, `sniper`, and six `reactor_*` styles. The sprites in
+`engine/d3/assets/crosshairs/` are CC0.
+
+For a fully custom crosshair, register a style or draw it yourself:
+
+```python
+register_crosshair_style(CrosshairStyle(
+    "laser", sprite="my_dot.png", arm_style="x", color=(1.0, 0.2, 0.2),
+))
+shooter.current.set_crosshair(style="laser")
+
+def draw_my_crosshair(crosshair, window):
+    crosshair.draw_default(window)   # optional: keep the built-in look
+    # ... draw anything else with crosshair.angle, crosshair.gap_pixels(window)
+
+shooter.crosshair.draw_callback = draw_my_crosshair
+
+# Standalone, without a Shooter
+crosshair = Crosshair(base_angle=1.25, style="cross")
+crosshair.on_fire()
+crosshair.update(dt)
+crosshair.draw(window)
+```
+
+Look overrides such as `color` and `thickness` stay when the style changes.
+Set `drive_spread=True` if the crosshair angle should also drive bullet spread.
+
 ### Multi-camera
 
 ```python

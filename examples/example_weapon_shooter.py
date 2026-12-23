@@ -10,7 +10,7 @@ Controls:
     Mouse         Look around
     LMB           Fire
     R             Reload
-    1 / 2 / 3 / 4 Switch weapon (Pistol / Rifle / Shotgun / Rocket)
+    1 - 5         Switch weapon (Pistol / Rifle / Shotgun / Rocket / Sniper)
     Mouse Wheel   Cycle weapons
     E             Use / pick up nearby object
     T             Respawn all range targets
@@ -57,6 +57,7 @@ WEAPON_LOADOUT = [
     ("rifle",   "blaster-d.glb", (0.26, -0.21, -0.54), 0.48),
     ("shotgun", "blaster-g.glb", (0.26, -0.22, -0.52), 0.52),
     ("rocket",  "blaster-h.glb", (0.26, -0.24, -0.50), 0.80),
+    ("sniper",  "blaster-f.glb", (0.26, -0.21, -0.56), 0.50),
 ]
 
 
@@ -189,6 +190,7 @@ class WeaponShooterScene(Scene3D):
         )
         self.controller = self.player.get_component(CharacterController3D)
         self.shooter = self.player.get_component(Shooter)
+        self.shooter.crosshair.enabled = True
         self.controller.attach_camera(self.camera)
         self.controller.set_look(0.0, -0.05)
 
@@ -302,6 +304,7 @@ class WeaponShooterScene(Scene3D):
         "rifle": (0.26, -0.18, -0.80),
         "shotgun": (0.26, -0.19, -0.76),
         "rocket": (0.26, -0.22, -0.78),
+        "sniper": (0.26, -0.18, -0.86),
     }
     BULLET_SPEED = 70.0
     BULLET_LENGTH = 0.45
@@ -444,7 +447,7 @@ class WeaponShooterScene(Scene3D):
             font_size=18, anchor_x="left", anchor_y="top",
         )
         self.window.draw_text(
-            "1:Pistol  2:Rifle  3:Shotgun  4:Rocket  |  R:Reload  T:Respawn  Esc:Quit",
+            "1:Pistol  2:Rifle  3:Shotgun  4:Rocket  5:Sniper  |  R:Reload  T:Respawn  Esc:Quit",
             20, 50,
             color=(0.82, 0.85, 0.90),
             font_size=14, anchor_x="left", anchor_y="top",
@@ -476,6 +479,8 @@ class WeaponShooterScene(Scene3D):
             self.shooter.select(2)
         elif key == Keys.KEY_4:
             self.shooter.select(3)
+        elif key == Keys.KEY_5:
+            self.shooter.select(4)
         elif key == Keys.ESCAPE:
             import pygame
             pygame.mouse.set_visible(True)
@@ -484,7 +489,7 @@ class WeaponShooterScene(Scene3D):
 
 
 if __name__ == "__main__":
-    print("WASD move | Mouse look | LMB fire | R reload | 1-4/Scroll switch | T respawn | Esc quit")
+    print("WASD move | Mouse look | LMB fire | R reload | 1-5/Scroll switch | T respawn | Esc quit")
     window = Window3D(1024, 640, "PyEngine - Weapon Shooter", vsync=False)
     window.shadows_enabled = False
     window.show_scene(WeaponShooterScene())

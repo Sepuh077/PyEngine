@@ -133,6 +133,13 @@ def __getattr__(name):
                 "create_shooter", "create_target", "spawn_projectile"):
         from engine.d3 import weapon as _w
         return getattr(_w, name)
+    if name in ("Crosshair", "CrosshairStyle", "CrosshairSettings",
+                "register_crosshair_style", "get_crosshair_style",
+                "list_crosshair_styles", "crosshair_preset",
+                "WEAPON_CROSSHAIR_PRESETS", "load_crosshair_sprite",
+                "clear_crosshair_sprite_cache", "angle_to_pixels"):
+        from engine.d3 import crosshair as _c
+        return getattr(_c, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -162,6 +169,17 @@ __all__ = [
     'Health',
     'Weapon',
     'Shooter',
+    'Crosshair',
+    'CrosshairStyle',
+    'CrosshairSettings',
+    'register_crosshair_style',
+    'get_crosshair_style',
+    'list_crosshair_styles',
+    'crosshair_preset',
+    'WEAPON_CROSSHAIR_PRESETS',
+    'load_crosshair_sprite',
+    'clear_crosshair_sprite_cache',
+    'angle_to_pixels',
     'Projectile',
     'FireMode',
     'FireResult',

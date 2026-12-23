@@ -16,7 +16,7 @@ Controls:
     W A S D         Move              Mouse         Look
     Shift           Sprint            Space         Jump
     C               Crouch            LMB           Fire
-    1 - 4 / Scroll  Switch weapon     R             Reload
+    1 - 5 / Scroll  Switch weapon     R             Reload
     Esc             Quit
 """
 from __future__ import annotations
@@ -62,6 +62,7 @@ WEAPON_LOADOUT = [
     ("rifle",   "blaster-d.glb", (0.26, -0.21, -0.54), 0.48),
     ("shotgun", "blaster-g.glb", (0.26, -0.22, -0.52), 0.52),
     ("rocket",  "blaster-h.glb", (0.26, -0.24, -0.50), 0.80),
+    ("sniper",  "blaster-f.glb", (0.26, -0.21, -0.56), 0.50),
 ]
 
 # Approximate barrel tip of each viewmodel, in camera space.
@@ -70,6 +71,7 @@ BARREL_TIPS = {
     "rifle": (0.26, -0.18, -0.80),
     "shotgun": (0.26, -0.19, -0.76),
     "rocket": (0.26, -0.22, -0.78),
+    "sniper": (0.26, -0.18, -0.86),
 }
 
 PLAYER_COLORS = [
@@ -734,6 +736,9 @@ class LanShooterScene(Scene3D):
         )
         if is_own:
             start = self._barrel_world(self._weapon_slot)
+            if self.shooter is not None:
+                # The host resolves client shots, so bloom the local crosshair here.
+                self.shooter.crosshair.on_fire()
         else:
             raw_start = payload.get("start")
             if not raw_start:
@@ -794,6 +799,8 @@ class LanShooterScene(Scene3D):
             self._select_weapon(2)
         elif key == Keys.KEY_4:
             self._select_weapon(3)
+        elif key == Keys.KEY_5:
+            self._select_weapon(4)
 
     def on_mouse_scroll(self, x: float, y: float, scroll_x: float, scroll_y: float) -> None:
         if scroll_y > 0:
@@ -920,7 +927,7 @@ class LanShooterScene(Scene3D):
             20, 20, color=(0.72, 0.88, 1.0), font_size=18, anchor_x="left", anchor_y="top",
         )
         self.window.draw_text(
-            "1:Pistol  2:Rifle  3:Shotgun  4:Rocket  |  R:Reload  Esc:Quit",
+            "1:Pistol  2:Rifle  3:Shotgun  4:Rocket  5:Sniper  |  R:Reload  Esc:Quit",
             20, 46, color=(0.82, 0.85, 0.90), font_size=14, anchor_x="left", anchor_y="top",
         )
 

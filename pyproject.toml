@@ -90,6 +90,7 @@ zip-safe = false
 # Ship .pyx sources; Cython compiles them during install/wheel builds.
 # Pre-generated .c is optional (sdist only) — not required in the editable tree.
 "engine.cython" = ["*.pyx", "*.pxd", "*.pxi", "py.typed"]
+"engine.d3" = ["assets/crosshairs/*"]
 "engine" = ["py.typed"]
 "engine.d3.shaders" = ["*.vert", "*.frag", "*.glsl"]
 

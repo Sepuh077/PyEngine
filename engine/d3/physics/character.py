@@ -864,6 +864,16 @@ class CharacterController3D(Script):
             float(eye[2] + fwd[2]),
         )
 
+    def _has_active_crosshair(self) -> bool:
+        go = self.game_object
+        if go is None:
+            return False
+        for comp in getattr(go, "components", ()) or ():
+            ch = getattr(comp, "_crosshair", None)
+            if ch is not None and getattr(ch, "enabled", False):
+                return True
+        return False
+
     def draw_prompt(self, window) -> None:
         """Crosshair + use/pickup prompt on the HUD overlay."""
         if window is None:
@@ -874,10 +884,11 @@ class CharacterController3D(Script):
         active = self._focus is not None or self._held is not None
         color = (1.0, 0.92, 0.25) if active else (1.0, 1.0, 1.0)
         gap, arm, thick = (8, 14, 3) if active else (5, 8, 2)
-        window.draw_rectangle(cx - arm, cy - thick // 2, arm - gap, thick, color)
-        window.draw_rectangle(cx + gap, cy - thick // 2, arm - gap, thick, color)
-        window.draw_rectangle(cx - thick // 2, cy - arm, thick, arm - gap, color)
-        window.draw_rectangle(cx - thick // 2, cy + gap, thick, arm - gap, color)
+        if not self._has_active_crosshair():
+            window.draw_rectangle(cx - arm, cy - thick // 2, arm - gap, thick, color)
+            window.draw_rectangle(cx + gap, cy - thick // 2, arm - gap, thick, color)
+            window.draw_rectangle(cx - thick // 2, cy - arm, thick, arm - gap, color)
+            window.draw_rectangle(cx - thick // 2, cy + gap, thick, arm - gap, color)
         if active:
             bracket = 10
             window.draw_rectangle(cx - 18, cy - 18, bracket, 2, color)

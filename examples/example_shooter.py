@@ -3,7 +3,7 @@
     python examples/example_shooter.py
 
 WASD walk | Shift sprint | C crouch | Space jump | Mouse look
-LMB fire | R reload | 1/2/3 or scroll switch | E use | Esc
+LMB fire | R reload | 1-5 or scroll switch | E use | Esc
 """
 import sys
 from pathlib import Path
@@ -70,9 +70,16 @@ class ShooterScene(Scene3D):
         if self.light is not None:
             self.light.cast_shadows = False
 
-        self.player = self.add_object(create_shooter(position=(0, 1.2, 4)))
+        self.player = self.add_object(create_shooter(
+            position=(0, 1.2, 4),
+            weapons=("sniper", "pistol", "rifle", "shotgun", "rocket"),
+        ))
         self.controller = self.player.get_component(CharacterController3D)
         self.shooter = self.player.get_component(Shooter)
+        # Per-weapon crosshairs: sniper 0, pistol small, rifle moderate,
+        # shotgun large, rocket moderate. Each weapon preset already has
+        # its own base angle and style; this keeps that behavior explicit.
+        self.shooter.crosshair.enabled = True
         self.controller.attach_camera(self.camera)
         self.controller.set_look(0.0, -0.08)
         if self.camera is not None and getattr(self.camera, "fov", 90) < 85.0:
@@ -135,6 +142,10 @@ class ShooterScene(Scene3D):
             self.shooter.select(1)
         elif key == Keys.KEY_3:
             self.shooter.select(2)
+        elif key == Keys.KEY_4:
+            self.shooter.select(3)
+        elif key == Keys.KEY_5:
+            self.shooter.select(4)
         elif key == Keys.ESCAPE:
             import pygame
             pygame.mouse.set_visible(True)
@@ -143,7 +154,7 @@ class ShooterScene(Scene3D):
 
 
 if __name__ == "__main__":
-    print("LMB fire | R reload | 1/2/3 or scroll switch | WASD | Mouse look | Esc")
+    print("LMB fire | R reload | 1-5 or scroll switch | WASD | Mouse look | Esc")
     window = Window3D(960, 600, "PyEngine - Shooter", vsync=False)
     window.shadows_enabled = False
     window.show_scene(ShooterScene())

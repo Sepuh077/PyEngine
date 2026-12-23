@@ -1,0 +1,11 @@
+Crosshair Triple Super Pack 32px
+Author: Reactorcore
+Source: https://opengameart.org/content/crosshair-triple-super-pack-32px
+Download: https://opengameart.org/sites/default/files/crosshair_triple_super_pack_32px.zip
+
+License: Creative Commons Zero (CC0 1.0 Universal / Public Domain Dedication)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The OpenGameArt page lists the license as CC0. The pack description says the
+crosshairs may be used in any 3D or 2D game as a crosshair or as a mouse cursor.
+Attribution is not required.

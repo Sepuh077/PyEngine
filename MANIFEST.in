@@ -3,6 +3,7 @@
 # is enough for wheel builds.
 recursive-include engine/cython *.pyx *.pxd *.pxi *.c
 recursive-include engine/d3/shaders *.vert *.frag *.glsl
+recursive-include engine/d3/assets/crosshairs *
 include engine/py.typed
 include engine/cython/py.typed
 

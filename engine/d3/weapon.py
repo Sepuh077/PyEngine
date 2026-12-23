@@ -30,6 +30,7 @@ from engine.d3.physics.character import (
 from engine.d3.physics.collider import Collider3D
 from engine.d3.physics.raycast import RaycastHit
 from engine.d3.physics.rigidbody import Rigidbody3D
+from engine.d3.crosshair import Crosshair, crosshair_preset
 from engine.types import Vector3
 
 
@@ -224,6 +225,87 @@ class Weapon(Component):
         self._reload = 0.0
         self._trigger = False
         self.rng = random.Random()
+        self.crosshair_settings = crosshair_preset(display_name)
+        self._crosshair = None
+        self._crosshair_listeners = []
+        self._shot_spread = None
+
+    def set_crosshair(self, base_angle=None, style=None, **kwargs) -> "Weapon":
+        """Set this weapon crosshair base angle, style, and bloom options.
+
+        base_angle is the resting crosshair spread in degrees.
+        """
+        settings = self.crosshair_settings
+        from engine.d3.crosshair import _ALIASES, _STYLE_KEYS, _STYLES, _color, ARM_STYLES
+        aliases = dict(_ALIASES)
+        if base_angle is not None:
+            kwargs["base_angle"] = base_angle
+        if style is not None:
+            kwargs["style"] = style
+        for raw_key, value in kwargs.items():
+            key = aliases.get(raw_key, raw_key)
+            if key in _STYLE_KEYS or key == "hide_arms_when_closed":
+                look = settings.look
+                field_name = "sprite" if key == "center_sprite" else key
+                if value is None and field_name != "sprite":
+                    look.pop(field_name, None)
+                elif field_name in ("color", "outline_color"):
+                    look[field_name] = _color(value)
+                elif field_name == "sprite":
+                    if isinstance(value, str) and value.lower() in _STYLES:
+                        value = _STYLES[value.lower()].sprite
+                    look["sprite"] = value
+                elif field_name == "arm_style":
+                    arm = str(value).lower()
+                    if arm not in ARM_STYLES:
+                        raise ValueError(f"Unknown arm_style '{value}'. Use: {list(ARM_STYLES)}")
+                    look["arm_style"] = arm
+                elif field_name == "hide_arms_when_closed":
+                    look[field_name] = bool(value)
+                elif field_name == "alpha":
+                    look[field_name] = max(0.0, min(1.0, float(value)))
+                elif field_name == "gap":
+                    look[field_name] = float(value)
+                else:
+                    look[field_name] = max(0.0, float(value))
+                continue
+            if key == "look" or not hasattr(settings, key):
+                raise TypeError(f"Unknown weapon crosshair option '{raw_key}'")
+            if key == "style":
+                from engine.d3.crosshair import _resolve_style
+                resolved = _resolve_style(value)
+                value = resolved.name if isinstance(value, str) and resolved.name == value.lower() else resolved
+            elif key in ("base_angle", "bloom_per_shot", "max_bloom", "recovery_speed",
+                         "recovery_delay", "movement_spread", "jump_spread"):
+                value = max(0.0, float(value))
+            elif key == "drive_spread":
+                value = bool(value)
+            setattr(settings, key, value)
+        return self
+
+    def _crosshair_spread(self) -> float:
+        """Bullet spread in degrees, optionally driven by the active crosshair."""
+        spread = float(self.spread)
+        ch = self._crosshair
+        if ch is None and self.game_object is not None:
+            shooter = self.game_object.get_component(Shooter)
+            if shooter is not None and shooter.current is self:
+                ch = getattr(shooter, "_crosshair", None)
+        if ch is not None and getattr(ch, "enabled", False) and getattr(ch, "drive_spread", False):
+            return float(ch.angle)
+        return spread
+
+    def _notify_crosshair_fire(self) -> None:
+        listeners = self._crosshair_listeners
+        for ch in listeners:
+            ch.on_fire()
+        go = self.game_object
+        if go is not None:
+            shooter = go.get_component(Shooter)
+            if shooter is not None and shooter.current is self:
+                ch = shooter.crosshair
+                if ch is not None and ch not in listeners:
+                    ch.on_fire()
 
     @property
     def is_reloading(self) -> bool:
@@ -238,6 +320,10 @@ class Weapon(Component):
         )
 
     def tick(self, dt: float) -> None:
+        listeners = self._crosshair_listeners
+        if listeners:
+            for ch in listeners:
+                ch.update(dt)
         if self._cooldown > 0.0:
             self._cooldown = max(0.0, self._cooldown - float(dt))
         if self._reload > 0.0:
@@ -294,6 +380,15 @@ class Weapon(Component):
         result.recoil_yaw = math.radians(float(self.recoil_yaw)) * yaw_sign * self.rng.uniform(0.35, 1.0)
         result.fired = True
 
+        spread = self._crosshair_spread()
+        self._shot_spread = spread
+        self._notify_crosshair_fire()
+        try:
+            return self._fire_resolved(origin, base, scene, source, ignore, spread, result)
+        finally:
+            self._shot_spread = None
+
+    def _fire_resolved(self, origin, base, scene, source, ignore, spread, result) -> FireResult:
         mode = str(self.fire_mode)
         if mode == FireMode.PROJECTILE:
             proj = spawn_projectile(
@@ -308,7 +403,7 @@ class Weapon(Component):
                 origin, base, scene,
                 max_distance=float(self.range),
                 ignore=ignore,
-                spread=float(self.spread),
+                spread=spread,
                 rng=self.rng,
             )
             if hit is None:
@@ -346,6 +441,7 @@ class Weapon(Component):
         w.recoil_pitch = 0.65
         w.recoil_yaw = 0.16
         w.pellets = 1
+        w.crosshair_settings = crosshair_preset("rifle")
         _apply_kwargs(w, kwargs)
         return w
 
@@ -366,6 +462,38 @@ class Weapon(Component):
         w.recoil_pitch = 2.4
         w.recoil_yaw = 0.45
         w.pellets = 8
+        w.crosshair_settings = crosshair_preset("shotgun")
+        _apply_kwargs(w, kwargs)
+        return w
+
+    @classmethod
+    def pistol(cls, **kwargs) -> "Weapon":
+        w = cls.rifle(
+            display_name="Pistol", automatic=False, fire_rate=4.5,
+            damage=22.0, magazine_size=12, ammo=12, reserve=48,
+            spread=0.9, recoil_pitch=0.9,
+        )
+        w.crosshair_settings = crosshair_preset("pistol")
+        _apply_kwargs(w, kwargs)
+        return w
+
+    @classmethod
+    def sniper(cls, **kwargs) -> "Weapon":
+        w = cls("Sniper")
+        w.fire_mode = FireMode.HITSCAN
+        w.automatic = False
+        w.damage = 95.0
+        w.fire_rate = 1.0
+        w.magazine_size = 5
+        w.ammo = 5
+        w.reserve = 15
+        w.spread = 0.0
+        w.range = 160.0
+        w.impulse = 9.0
+        w.recoil_pitch = 2.2
+        w.recoil_yaw = 0.2
+        w.pellets = 1
+        w.crosshair_settings = crosshair_preset("sniper")
         _apply_kwargs(w, kwargs)
         return w
 
@@ -389,6 +517,7 @@ class Weapon(Component):
         w.projectile_radius = 0.14
         w.projectile_gravity = False
         w.explosion_radius = 3.2
+        w.crosshair_settings = crosshair_preset("rocket")
         _apply_kwargs(w, kwargs)
         return w
 
@@ -492,7 +621,12 @@ def spawn_projectile(
     from engine.types import Color
 
     origin = _as3(origin)
-    direction = apply_spread(direction, float(weapon.spread), rng=getattr(weapon, "rng", None))
+    _shot_spread = getattr(weapon, "_shot_spread", None)
+    direction = apply_spread(
+        direction,
+        float(weapon.spread if _shot_spread is None else _shot_spread),
+        rng=getattr(weapon, "rng", None),
+    )
     speed = float(weapon.projectile_speed)
     radius = float(weapon.projectile_radius)
     go = create_sphere(radius=radius, position=(float(origin[0]), float(origin[1]), float(origin[2])),
@@ -533,11 +667,32 @@ class Shooter(Script):
         self._kick_y = 0.0
         self._hit_flash = 0.0
         self._last_result: Optional[FireResult] = None
+        self._crosshair = None
+
+    @property
+    def crosshair(self) -> Crosshair:
+        """The reusable crosshair for this shooter. Created on first use."""
+        ch = self._crosshair
+        if ch is None:
+            ch = Crosshair(shooter=self)
+        return ch
+
+    @crosshair.setter
+    def crosshair(self, value: Crosshair) -> None:
+        if value is None:
+            old = self._crosshair
+            if old is not None:
+                old.detach()
+            self._crosshair = None
+            return
+        value.attach(self)
 
     def start(self) -> None:
         weapons = self.weapons
         if weapons:
             self._index = min(self._index, len(weapons) - 1)
+        # Create the crosshair up front so the first shot blooms it.
+        _ = self.crosshair
 
     @property
     def weapons(self) -> List[Weapon]:
@@ -622,6 +777,9 @@ class Shooter(Script):
             dt = 1.0 / 60.0
         for gun in self.weapons:
             gun.tick(dt)
+        ch = self._crosshair
+        if ch is not None:
+            ch.update(dt)
         hp = self.health
         if hp is not None:
             hp.tick(dt)
@@ -661,8 +819,13 @@ class Shooter(Script):
         cx, cy = w // 2, h // 2
         hostile = self.aim_health()
         color = (1.0, 0.28, 0.22) if (hostile is not None and hostile.is_alive) else (1.0, 1.0, 1.0)
-        # Small center dot
-        window.draw_rectangle(cx - 1, cy - 1, 3, 3, color)
+        ch = self.crosshair
+        if ch.enabled:
+            ch.set_hostile(hostile is not None and hostile.is_alive)
+            ch.draw(window)
+        else:
+            # Small center dot (legacy HUD crosshair)
+            window.draw_rectangle(cx - 1, cy - 1, 3, 3, color)
         if self._hit_flash > 0.0:
             t = self._hit_flash / 0.14
             mk = (1.0, 1.0, 1.0)
@@ -715,11 +878,8 @@ def create_shooter(
         "rifle": Weapon.rifle,
         "shotgun": Weapon.shotgun,
         "rocket": Weapon.rocket,
-        "pistol": lambda: Weapon.rifle(
-            display_name="Pistol", automatic=False, fire_rate=4.5,
-            damage=22.0, magazine_size=12, ammo=12, reserve=48,
-            spread=0.9, recoil_pitch=0.9,
-        ),
+        "pistol": Weapon.pistol,
+        "sniper": Weapon.sniper,
     }
     for name in weapons:
         factory = factories.get(str(name).lower())
