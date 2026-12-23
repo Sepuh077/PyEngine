@@ -644,6 +644,10 @@ class Component:
     def on_detach(self):
         pass
 
+    def _after_deserialize(self):
+        """Repair runtime-only state after this component is loaded from a file."""
+        pass
+
     def update(self):
         pass
 
@@ -859,6 +863,50 @@ class Script(Component):
         """
         pass
     
+    def on_draw(self, window):
+        """
+        Called once per frame after the 3D pass, when overridden.
+
+        Use it to draw HUD elements with ``window.draw_text`` and
+        ``window.draw_rectangle``. Only called while the script is playing.
+        """
+        pass
+
+    def on_key_press(self, key, modifiers):
+        """Called when a key is pressed while this script is playing."""
+        pass
+
+    def on_key_release(self, key, modifiers):
+        """Called when a key is released while this script is playing."""
+        pass
+
+    def on_mouse_press(self, x, y, button, modifiers):
+        """Called when a mouse button is pressed while this script is playing."""
+        pass
+
+    def on_mouse_release(self, x, y, button, modifiers):
+        """Called when a mouse button is released while this script is playing."""
+        pass
+
+    def on_mouse_motion(self, x, y, dx, dy):
+        """Called for each mouse-motion event while this script is playing."""
+        pass
+
+    def on_mouse_scroll(self, x, y, scroll_x, scroll_y):
+        """Called when the mouse wheel moves while this script is playing."""
+        pass
+
+    def on_cursor_recapture(self):
+        """Called when the editor recaptures the play cursor after Esc released it.
+
+        The click that recaptured the cursor is not delivered as a mouse press.
+        """
+        pass
+
+    def on_cursor_release(self):
+        """Called when the editor releases the play cursor, for example with Esc."""
+        pass
+
     def on_collision_enter(self, other):
         """
         Called when this object's collider starts touching another collider.

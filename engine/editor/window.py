@@ -210,6 +210,12 @@ class EditorWindow(
                 return
             # Discard: just continue to close
         
+        if getattr(self, "_playing", False):
+            try:
+                self._end_play_cursor()
+            except Exception:
+                pass
+
         # Restore stdout/stderr before closing
         if hasattr(self, '_console_widget') and self._console_widget:
             self._console_widget.restore_stdout()
@@ -1051,8 +1057,45 @@ class EditorWindow(
     def _setup_deselect_shortcut(self) -> None:
         esc_shortcut = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key.Key_Escape), self)
         esc_shortcut.activated.connect(self._deselect_all)
+        self._esc_shortcut = esc_shortcut
+        app = QtWidgets.QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        # Catch Esc during play mode before the deselect shortcut swallows it.
+        try:
+            if (getattr(self, "_playing", False)
+                    and event.type() == QtCore.QEvent.Type.KeyPress
+                    and event.key() == QtCore.Qt.Key.Key_Escape):
+                app = QtWidgets.QApplication.instance()
+                modal = app.activeModalWidget() if app is not None else None
+                receiver = obj if isinstance(obj, QtWidgets.QWidget) else None
+                if modal is None and receiver is not None and receiver.window() is self:
+                    if not event.isAutoRepeat():
+                        self._on_play_escape()
+                    return True
+            if (getattr(self, "_playing", False)
+                    and event.type() == QtCore.QEvent.Type.ShortcutOverride
+                    and event.key() == QtCore.Qt.Key.Key_Escape):
+                app = QtWidgets.QApplication.instance()
+                modal = app.activeModalWidget() if app is not None else None
+                receiver = obj if isinstance(obj, QtWidgets.QWidget) else None
+                if modal is None and receiver is not None and receiver.window() is self:
+                    event.accept()
+                    return True
+            if (getattr(self, "_playing", False)
+                    and event.type() == QtCore.QEvent.Type.WindowDeactivate
+                    and obj is self):
+                self._release_play_cursor(forward_escape=False)
+        except Exception:
+            pass
+        return super().eventFilter(obj, event)
 
     def _deselect_all(self) -> None:
+        if getattr(self, "_playing", False):
+            self._on_play_escape()
+            return
         self._hierarchy_tree.clearSelection()
         self._select_object(None)
 
@@ -1114,6 +1157,8 @@ class EditorWindow(
             simulate = self._playing and not self._paused
             if not self._window.tick(simulate=simulate):
                 self._timer.stop()
+            if self._playing:
+                self._sync_play_cursor()
             
             # Update playing particle systems even when not in play mode (for inspector preview, 3D only)
             if not simulate and self._mode == "3d":
@@ -1175,16 +1220,24 @@ class EditorWindow(
 
     def _on_mouse_pressed(self, event: QtGui.QMouseEvent) -> None:
         """Handle mouse button press for camera control and gizmo interaction."""
-        if self._playing and not self._paused:
+        if self._playing and (not self._paused or self._play_cursor_is_released()):
             # Forward to engine
             button = 0
             if event.button() == QtCore.Qt.MouseButton.LeftButton: button = 1
             elif event.button() == QtCore.Qt.MouseButton.MiddleButton: button = 2
             elif event.button() == QtCore.Qt.MouseButton.RightButton: button = 3
+            if button > 0 and self._play_cursor_is_released():
+                # The click that recaptures the game cursor is consumed so it
+                # does not also fire the weapon.
+                self._recapture_play_cursor(button)
+                return
+            if self._paused:
+                return
             if button > 0:
                 Input._mouse_buttons.add(button)
                 Input._mouse_down_this_frame.add(button)
                 self._scene.on_mouse_press(event.pos().x(), event.pos().y(), button, 0)
+                self._sync_play_cursor()
             return
 
         # Left-click: check for gizmo hit first
@@ -1229,11 +1282,16 @@ class EditorWindow(
 
     def _on_mouse_released(self, event: QtGui.QMouseEvent) -> None:
         """Handle mouse button release for camera control and gizmo."""
-        if self._playing and not self._paused:
+        if self._playing and (not self._paused or self._play_cursor_is_released() or getattr(self, "_play_swallowed_buttons", None)):
             button = 0
             if event.button() == QtCore.Qt.MouseButton.LeftButton: button = 1
             elif event.button() == QtCore.Qt.MouseButton.MiddleButton: button = 2
             elif event.button() == QtCore.Qt.MouseButton.RightButton: button = 3
+            if button > 0 and button in getattr(self, "_play_swallowed_buttons", ()):
+                self._play_swallowed_buttons.discard(button)
+                return
+            if self._paused:
+                return
             if button > 0:
                 Input._mouse_buttons.discard(button)
                 Input._mouse_up_this_frame.add(button)
@@ -1272,12 +1330,34 @@ class EditorWindow(
         if self._playing and not self._paused:
             dx = 0
             dy = 0
+            if self._play_cursor_is_released():
+                # Editor cursor is released: keep the position, but do not
+                # rotate the game camera.
+                self._window._mouse_position = current_pos
+                Input._mouse_position = current_pos
+                Input._mouse_delta = (0, 0)
+                self._scene.on_mouse_motion(current_pos[0], current_pos[1], 0, 0)
+                self._camera_control['last_mouse_pos'] = current_pos
+                return
+            warp_target = getattr(self, "_play_warp_target", None)
+            if self._play_cursor_wants_lock() and warp_target is not None and current_pos == warp_target:
+                # Ignore the synthetic move produced by recentering the mouse.
+                self._play_warp_target = None
+                self._camera_control['last_mouse_pos'] = current_pos
+                return
             if self._camera_control['last_mouse_pos']:
                 dx = current_pos[0] - self._camera_control['last_mouse_pos'][0]
                 dy = current_pos[1] - self._camera_control['last_mouse_pos'][1]
             self._window._mouse_position = current_pos
+            Input._mouse_position = current_pos
+            prev_delta = Input._mouse_delta
+            Input._mouse_delta = (prev_delta[0] + dx, prev_delta[1] + dy)
             self._scene.on_mouse_motion(current_pos[0], current_pos[1], dx, dy)
             self._camera_control['last_mouse_pos'] = current_pos
+            if self._play_cursor_wants_lock() and (dx or dy):
+                center = self._play_cursor_center()
+                if (int(center.x()), int(center.y())) != current_pos:
+                    self._warp_play_mouse_to_center()
             return
 
         mx, my = self._viewport_mouse_to_pixels(event)
@@ -1390,6 +1470,10 @@ class EditorWindow(
         self._camera_control['last_mouse_pos'] = current_pos
 
     def _on_key_pressed(self, event: QtGui.QKeyEvent) -> None:
+        if self._playing and event.key() == QtCore.Qt.Key.Key_Escape:
+            if not event.isAutoRepeat():
+                self._on_play_escape()
+            return
         if not self._playing or self._paused:
             return
 

@@ -346,12 +346,95 @@ WEAPON_CROSSHAIR_PRESETS: Dict[str, Dict[str, Any]] = {
                    recovery_speed=4, recovery_delay=0.1, movement_spread=0.45, jump_spread=0.9,
                    look={"arm_length": 11.0}),
     "rifle": dict(base_angle=1.15, style="cross", bloom_per_shot=0.45, max_bloom=2.8,
-                  recovery_speed=5, recovery_delay=0.05, movement_spread=0.7, jump_spread=1.3),
+                  recovery_speed=3.5, recovery_delay=0.1, movement_spread=0.7, jump_spread=1.3),
     "shotgun": dict(base_angle=4.0, style="brackets", bloom_per_shot=1.6, max_bloom=3.5,
                     recovery_speed=3, recovery_delay=0.1, movement_spread=1.0, jump_spread=1.6),
     "rocket": dict(base_angle=1.7, style="target", bloom_per_shot=1.2, max_bloom=3.0,
                    recovery_speed=3, recovery_delay=0.1, movement_spread=0.6, jump_spread=1.2),
 }
+
+
+def _jsonable_look(look: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key, value in dict(look or {}).items():
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            out[key] = value
+        elif isinstance(value, (tuple, list)):
+            out[key] = [float(v) for v in value]
+        # Surfaces and callbacks are runtime-only.
+    return out
+
+
+def _settings_to_dict(settings: "CrosshairSettings", go_id=None, comp_idx=0) -> Dict[str, Any]:
+    style = settings.style
+    if not isinstance(style, str):
+        style = getattr(style, "name", None) or "cross"
+    return {
+        "base_angle": float(settings.base_angle),
+        "style": style,
+        "bloom_per_shot": float(settings.bloom_per_shot),
+        "max_bloom": float(settings.max_bloom),
+        "recovery_speed": float(settings.recovery_speed),
+        "recovery_delay": float(settings.recovery_delay),
+        "movement_spread": float(settings.movement_spread),
+        "jump_spread": float(settings.jump_spread),
+        "drive_spread": bool(settings.drive_spread),
+        "look": _jsonable_look(settings.look),
+    }
+
+
+def _settings_from_dict(state: Dict[str, Any], go_registry=None) -> "CrosshairSettings":
+    settings = CrosshairSettings()
+    for key in _SETTING_KEYS:
+        if key in state and state[key] is not None:
+            setattr(settings, key, state[key])
+    look = dict(state.get("look") or {})
+    for key in ("color", "outline_color"):
+        if key in look and isinstance(look[key], list):
+            look[key] = tuple(look[key])
+    settings.look = look
+    return settings
+
+
+def _crosshair_to_dict(ch: "Crosshair", go_id=None, comp_idx=0) -> Dict[str, Any]:
+    return {
+        "enabled": bool(ch.enabled),
+        "visible": bool(ch.visible),
+        "follow_weapon": bool(ch.follow_weapon),
+        "offset": [float(ch.offset_x), float(ch.offset_y)],
+        "fov": ch.fov,
+        "recovery_mode": ch.recovery_mode,
+        "movement_enabled": bool(ch.movement_enabled),
+        "jump_enabled": bool(ch.jump_enabled),
+        "tint_hostile": bool(ch.tint_hostile),
+        "angle_scale": float(ch.angle_scale),
+        "pixel_gap": float(ch.pixel_gap),
+        "settings": _settings_to_dict(ch._settings),
+        "overrides": _jsonable_look(ch._overrides),
+    }
+
+
+def _crosshair_from_dict(state: Dict[str, Any], go_registry=None) -> "Crosshair":
+    ch = Crosshair()
+    ch.enabled = bool(state.get("enabled", True))
+    ch.visible = bool(state.get("visible", True))
+    ch.follow_weapon = bool(state.get("follow_weapon", True))
+    off = state.get("offset") or (0.0, 0.0)
+    ch.offset_x, ch.offset_y = float(off[0]), float(off[1])
+    ch.fov = state.get("fov")
+    ch.recovery_mode = state.get("recovery_mode", ch.recovery_mode)
+    ch.movement_enabled = bool(state.get("movement_enabled", True))
+    ch.jump_enabled = bool(state.get("jump_enabled", True))
+    ch.tint_hostile = bool(state.get("tint_hostile", True))
+    ch.angle_scale = float(state.get("angle_scale", 1.0))
+    ch.pixel_gap = float(state.get("pixel_gap", 0.0))
+    ch._settings = _settings_from_dict(state.get("settings") or {})
+    overrides = dict(state.get("overrides") or {})
+    for key in ("color", "outline_color"):
+        if key in overrides and isinstance(overrides[key], list):
+            overrides[key] = tuple(overrides[key])
+    ch._overrides = overrides
+    return ch
 
 
 def crosshair_preset(weapon_name: str) -> CrosshairSettings:

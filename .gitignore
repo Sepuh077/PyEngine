@@ -42,7 +42,6 @@ engine/cython/*.pyd
 # Local/dev scratch
 /assets/
 /Scenes/
-Scenes/
 /test.py
 /test_*.py
 !tests/

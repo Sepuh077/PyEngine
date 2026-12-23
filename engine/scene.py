@@ -488,25 +488,66 @@ class Scene:
     def on_draw(self):
         pass
 
+    def _draw_script_overlays(self, window):
+        """Call ``on_draw(window)`` on every playing script that overrides it."""
+        from engine.component import Script
+        for obj in list(self.objects):
+            if not getattr(obj, "active", True):
+                continue
+            for comp in list(getattr(obj, "_scripts", ()) or ()):
+                if not getattr(comp, "_started", False) or not getattr(comp, "enabled", True):
+                    continue
+                if type(comp).on_draw is Script.on_draw:
+                    continue
+                try:
+                    comp.on_draw(window)
+                except Exception:
+                    from engine.log import get_logger
+                    get_logger("scene").exception("on_draw failed on %r", comp)
+
     # -- Input (override) ---------------------------------------------------
 
+    def _dispatch_script_input(self, hook: str, *args) -> None:
+        """Forward an input event to playing scripts that override *hook*."""
+        from engine.component import Script
+        for obj in list(self.objects):
+            if not getattr(obj, "active", True):
+                continue
+            for comp in list(getattr(obj, "_scripts", ()) or ()):
+                if not getattr(comp, "_started", False) or not getattr(comp, "enabled", True):
+                    continue
+                method = getattr(type(comp), hook, None)
+                if method is None or method is getattr(Script, hook, None):
+                    continue
+                try:
+                    method(comp, *args)
+                except Exception:
+                    from engine.log import get_logger
+                    get_logger("scene").exception("%s failed on %r", hook, comp)
+
     def on_key_press(self, key: int, modifiers: int):
-        pass
+        self._dispatch_script_input("on_key_press", key, modifiers)
 
     def on_key_release(self, key: int, modifiers: int):
-        pass
+        self._dispatch_script_input("on_key_release", key, modifiers)
 
     def on_mouse_press(self, x: int, y: int, button: int, modifiers: int):
-        pass
+        self._dispatch_script_input("on_mouse_press", x, y, button, modifiers)
+
+    def on_cursor_recapture(self):
+        self._dispatch_script_input("on_cursor_recapture")
+
+    def on_cursor_release(self):
+        self._dispatch_script_input("on_cursor_release")
 
     def on_mouse_release(self, x: int, y: int, button: int, modifiers: int):
-        pass
+        self._dispatch_script_input("on_mouse_release", x, y, button, modifiers)
 
     def on_mouse_motion(self, x: int, y: int, dx: int, dy: int):
-        pass
+        self._dispatch_script_input("on_mouse_motion", x, y, dx, dy)
 
     def on_mouse_scroll(self, x: int, y: int, scroll_x: int, scroll_y: int):
-        pass
+        self._dispatch_script_input("on_mouse_scroll", x, y, scroll_x, scroll_y)
 
     def on_resize(self, width: int, height: int):
         pass
@@ -608,6 +649,17 @@ class SceneManager:
         import json
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
+        if data.get("_mode") != "2d":
+            from pathlib import Path
+            from engine.d3.object3d import set_model_search_roots, _MODEL_SEARCH_ROOTS
+            scene_dir = Path(path).resolve().parent
+            previous = list(_MODEL_SEARCH_ROOTS)
+            set_model_search_roots([scene_dir.parent, scene_dir, *previous])
+            try:
+                from engine.d3.scene import Scene3D
+                return Scene3D._from_scene_dict(data)
+            finally:
+                set_model_search_roots(previous)
         if data.get("_mode") == "2d":
             from engine.d2.scene2d import Scene2D
             return Scene2D._from_scene_dict(data)

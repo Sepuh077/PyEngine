@@ -632,7 +632,26 @@ class GameObject:
                 component.game_object = game_object
                 game_object._index_component(component)
             else:
-                game_object.add_component(component)
+                existing = None
+                if component.__class__.__name__ in ("Rigidbody3D", "Rigidbody2D", "Rigidbody"):
+                    existing = getattr(game_object, "_rigidbody", None)
+                if existing is not None and existing is not component:
+                    # An earlier component (e.g. CharacterController3D) created a
+                    # body on attach. Keep the saved body in that slot so the
+                    # saved component indices stay valid.
+                    idx = game_object.components.index(existing)
+                    game_object.remove_component(existing)
+                    game_object.add_component(component)
+                    if game_object.components[-1] is component and idx < len(game_object.components) - 1:
+                        game_object.components.pop()
+                        game_object.components.insert(idx, component)
+                else:
+                    game_object.add_component(component)
+
+        for component in game_object.components:
+            hook = getattr(component, "_after_deserialize", None)
+            if hook is not None:
+                hook()
 
         return game_object
 
@@ -861,6 +880,20 @@ class GameObject:
                 "value": list(value),
             }
         
+        # Crosshair configuration (runtime bloom state is not stored)
+        mod = type(value).__module__
+        if mod == "engine.d3.crosshair":
+            from engine.d3.crosshair import Crosshair, CrosshairSettings, _settings_to_dict, _crosshair_to_dict
+            if isinstance(value, CrosshairSettings):
+                return {"__type__": "CrosshairSettings", "state": _settings_to_dict(value, source_go_id, source_comp_idx)}
+            if isinstance(value, Crosshair):
+                return {"__type__": "Crosshair", "state": _crosshair_to_dict(value, source_go_id, source_comp_idx)}
+        if callable(value) and not isinstance(value, type):
+            # Callbacks are runtime hooks and cannot be restored from a file.
+            return None
+        if type(value).__name__ == "Random" and type(value).__module__ == "random":
+            return None
+
         # Handle ParticleBurst dataclass
         try:
             from engine.d3.particle import ParticleBurst
@@ -1076,7 +1109,18 @@ class GameObject:
                 
                 return serializable_instance
             
+            if value.get("__type__") == "CrosshairSettings":
+                from engine.d3.crosshair import _settings_from_dict
+                return _settings_from_dict(value.get("state", {}), go_registry)
+            if value.get("__type__") == "Crosshair":
+                from engine.d3.crosshair import _crosshair_from_dict
+                return _crosshair_from_dict(value.get("state", {}), go_registry)
             if value.get("__type__") == "repr":
+                cls_name = str(value.get("class", ""))
+                if cls_name in ("random.Random", "builtins.function", "builtins.method") or cls_name.endswith("method") or cls_name.endswith("function"):
+                    return None
+                if cls_name in ("engine.d3.crosshair.CrosshairSettings", "engine.d3.crosshair.Crosshair"):
+                    return None
                 return value.get("value")
             return {key: GameObject._deserialize_value(val, go_registry) for key, val in value.items()}
         if isinstance(value, list):

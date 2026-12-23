@@ -218,12 +218,6 @@ class WeaponShooterScene(Scene3D):
             go.transform.position = local_pos
             go.transform.rotation = (0.0, 0.0, 0.0)
             go.transform.scale = scale
-            # These GLBs leave alphaMode unset, so the engine turns on texture
-            # sampling for them. Their vertex colours already hold the sampled
-            # Kenney colormap, and the texture lookup renders them black.
-            obj3d = go.get_component(Object3D)
-            if obj3d is not None:
-                obj3d._uses_texture = False
             self._weapon_models.append(go)
             self._weapon_base_pos.append(local_pos)
 

@@ -521,7 +521,15 @@ class Scene3D(Scene):
         """
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        return cls._from_scene_dict(data)
+        from pathlib import Path
+        from .object3d import set_model_search_roots, _MODEL_SEARCH_ROOTS
+        scene_dir = Path(path).resolve().parent
+        previous = list(_MODEL_SEARCH_ROOTS)
+        set_model_search_roots([scene_dir.parent, scene_dir, *previous])
+        try:
+            return cls._from_scene_dict(data)
+        finally:
+            set_model_search_roots(previous)
 
     def _to_scene_dict(self) -> dict:
         # Handle Vector3 or numpy array for camera position/target
@@ -640,6 +648,9 @@ class Scene3D(Scene):
                 component.__dict__.update(restored_state)
                 # Clean up the temporary attribute
                 delattr(component, '_serialized_state')
+                hook = getattr(component, "_after_deserialize", None)
+                if hook is not None:
+                    hook()
 
 
 # SceneManager is re-exported from engine.scene at the top of this file.

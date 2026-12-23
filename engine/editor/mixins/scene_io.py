@@ -121,6 +121,8 @@ class SceneIoMixin:
             # Show the loaded scene
             if self._window:
                 self._window.show_scene(self._scene, start_components=False)  # Don't start scripts in edit mode
+                if not scene_is_2d:
+                    self._frame_editor_camera_on_scene()
             self._stop_all_particle_systems()
             
             self._refresh_hierarchy()
@@ -195,6 +197,57 @@ class SceneIoMixin:
         except Exception as e:
             QtWidgets.QMessageBox.critical(self, "Error", f"Failed to save scene:\n{e}")
 
+
+    def _frame_editor_camera_on_scene(self) -> None:
+        """Place the 3D editor orbit camera so every mesh in the scene is in view."""
+        import numpy as np
+        from engine.d3.object3d import Object3D
+        if not self._window or not self._scene or self._is_using_2d_navigation():
+            return
+        lo = np.array([np.inf, np.inf, np.inf], dtype=np.float64)
+        hi = -lo.copy()
+        found = False
+        for obj in self._scene.objects:
+            mesh = obj.get_component(Object3D)
+            if mesh is None or not getattr(mesh, "enabled", True):
+                continue
+            if getattr(mesh, "mesh", None) is None or len(mesh.mesh.vertices) == 0:
+                continue
+            try:
+                model = np.asarray(obj.transform.get_model_matrix(), dtype=np.float64)
+                lmin = np.asarray(mesh._local_min, dtype=np.float64)
+                lmax = np.asarray(mesh._local_max, dtype=np.float64)
+                corners = np.array([
+                    [x, y, z, 1.0]
+                    for x in (lmin[0], lmax[0])
+                    for y in (lmin[1], lmax[1])
+                    for z in (lmin[2], lmax[2])
+                ])
+                world = (corners @ model)[:, :3]  # row-vector model matrix
+            except Exception:
+                continue
+            lo = np.minimum(lo, world.min(axis=0))
+            hi = np.maximum(hi, world.max(axis=0))
+            found = True
+        if not found:
+            return
+        center = (lo + hi) * 0.5
+        radius = max(float(np.linalg.norm(hi - lo)) * 0.5, 1.0)
+        cam = self._editor_camera
+        fov = float(getattr(cam, "fov", 60.0) or 60.0)
+        w = float(getattr(self._window, "width", 1) or 1)
+        h = float(getattr(self._window, "height", 1) or 1)
+        aspect = w / h if h > 0 else 1.0
+        half_v = np.radians(fov) * 0.5
+        half_h = np.arctan(np.tan(half_v) * aspect)
+        half = min(half_v, half_h)
+        distance = radius / np.sin(half) * 1.05
+        ctrl = self._camera_control
+        ctrl['azimuth'] = 30.0
+        ctrl['elevation'] = 38.0
+        ctrl['target'] = center.astype(np.float32)
+        ctrl['distance'] = float(np.clip(distance, 2.0, 1000.0))
+        self._update_camera_position()
 
     def _save_scene_as(self) -> None:
         """Save the current scene to a new file."""

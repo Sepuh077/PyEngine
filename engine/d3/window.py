@@ -2456,6 +2456,9 @@ class Window3D(WindowBase):
         # ------------------------------------------------------------
         if self._current_scene:
             self._current_scene.on_draw()
+            draw_scripts = getattr(self._current_scene, "_draw_script_overlays", None)
+            if draw_scripts is not None and not getattr(self, "show_editor_overlays", False):
+                draw_scripts(self)
         self.on_draw()
 
         if self.show_editor_overlays:
@@ -2577,7 +2580,6 @@ class Window3D(WindowBase):
         if self._current_scene is not None and hasattr(self._current_scene, '_get_point_lights_cached'):
             point_lights = self._current_scene._get_point_lights_cached()
         else:
-            from .light import PointLight3D
             point_lights = []
             for obj in objects:
                 bucket = obj._components_by_type.get(PointLight3D)

@@ -118,6 +118,8 @@ After install, the `pyengine` command is available:
 ```bash
 pyengine startproject mygame      # scaffold a 3D project
 pyengine --2d startproject my2d  # scaffold a 2D project
+pyengine startproject --fps myfps # scaffold a first-person shooter project
+pyengine --fps startproject myfps # same starter, flag before the command
 cd mygame
 pyengine run
 pyengine editor
@@ -141,6 +143,19 @@ mygame/
   scripts/
   .gitignore
 ```
+
+### First-person starter
+
+    pyengine startproject --fps myfps
+    pyengine --fps startproject myfps
+
+The FPS starter copies a built first-person arena into scenes/main.scene.
+The floor, walls, cover, lights, camera, player, weapon viewmodels and targets
+are objects in that scene file, with their colliders and scripts attached.
+main.py loads scenes/main.scene instead of building the scene in code.
+pyengine editor opens scenes/main.scene on startup, so the built arena and its
+components are visible in the editor. The gameplay scripts live in scripts/.
+Weapon models are copied into assets/weapons/.
 
 > Built executables that include Cython modules may need the **Visual C++ Redistributable** on end-user Windows machines. Test on a clean PC/VM.
 
@@ -411,6 +426,10 @@ if Input.get_key(Keys.W):
     ...
 if Input.get_key_down(Keys.SPACE):
     ...
+
+# Hide and capture the mouse. The editor mirrors this in play mode.
+Input.set_cursor(visible=False, locked=True)
+Input.set_cursor(visible=True, locked=False)
 ```
 
 ### Primitives & color

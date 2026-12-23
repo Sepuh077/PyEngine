@@ -15,6 +15,39 @@ if TYPE_CHECKING:
     from .window import Window3D
 
 
+_MODEL_SEARCH_ROOTS: list = []
+
+
+def set_model_search_roots(roots) -> None:
+    """Directories searched for relative model paths stored in scene files."""
+    _MODEL_SEARCH_ROOTS[:] = [str(r) for r in roots if r]
+
+
+def _resolve_model_path(filename: str) -> str:
+    """Find a model file stored relative to a project or its assets folder."""
+    import os
+    if not filename or os.path.isabs(filename) or os.path.exists(filename):
+        return filename
+    candidates = []
+    for root in _MODEL_SEARCH_ROOTS:
+        candidates.append(os.path.join(root, filename))
+    try:
+        from engine.resources import Resources
+        assets = Resources.get_assets_path()
+        candidates.append(os.path.join(str(assets.parent), filename))
+        norm = filename.replace("\\", "/")
+        if norm.startswith("assets/"):
+            candidates.append(os.path.join(str(assets), norm[len("assets/"):]))
+        else:
+            candidates.append(os.path.join(str(assets), norm))
+    except Exception:
+        pass
+    for cand in candidates:
+        if os.path.exists(cand):
+            return cand
+    return filename
+
+
 class Object3D(Component):
     # Class-level default so the cache is safe to read on instances built by
     # deserialization paths that bypass __init__.
@@ -76,7 +109,8 @@ class Object3D(Component):
             self.load(filename)
     def load(self, filename: str):
         # Load with trimesh for full support including colors
-        self._load_with_trimesh(filename)
+        self._load_with_trimesh(_resolve_model_path(filename))
+        self._loaded_uses_texture = bool(self._uses_texture)
         # Post-processing
         self._post_process_geometry(filename)
 
@@ -85,6 +119,12 @@ class Object3D(Component):
         self._source_path = filename
         self._primitive_type = None
         self._primitive_params = {}
+
+    def _after_deserialize(self) -> None:
+        # The saved flag may come from an older loader that enabled texture
+        # sampling for opaque textures whose colours are already in the vertices.
+        if getattr(self, "_source_type", None) == "file":
+            self._uses_texture = bool(getattr(self, "_loaded_uses_texture", self._uses_texture))
 
     def _post_process_geometry(self, geometry_name: str):
         if self.mesh is not None and len(self.mesh.vertices) > 0:
@@ -157,8 +197,11 @@ class Object3D(Component):
                 self._generate_vertex_colors_from_texture(mesh, img_arr, uv)
 
                 # Only use texture rendering if it's valid and has transparency needs
-                alpha_mode = getattr(material, "alphaMode", "OPAQUE")
-                if alpha_mode != "OPAQUE" and is_valid_texture:
+                # glTF defaults an unset alphaMode to OPAQUE. trimesh reports
+                # that unset value as None. Opaque textures are already baked
+                # into vertex colours, so sampling them again would darken them.
+                alpha_mode = getattr(material, "alphaMode", None) or "OPAQUE"
+                if str(alpha_mode).upper() in ("MASK", "BLEND") and is_valid_texture:
                     self._uses_texture = True
                     if img_arr.ndim == 2:
                         img_arr = np.stack([img_arr] * 3, axis=2)

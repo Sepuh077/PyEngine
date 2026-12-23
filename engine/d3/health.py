@@ -49,6 +49,12 @@ class Health(Component):
         self._invuln = 0.0
         self._alive = True
 
+    def _after_deserialize(self) -> None:
+        if self.on_damaged is not None and not callable(self.on_damaged):
+            self.on_damaged = None
+        if self.on_died is not None and not callable(self.on_died):
+            self.on_died = None
+
     @property
     def is_alive(self) -> bool:
         return self._alive and float(self.current) > 0.0

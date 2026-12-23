@@ -96,20 +96,15 @@ SPAWN_POINTS = [
 def _set_mouse_captured(captured: bool) -> None:
     """Hide/capture or show/release the OS mouse cursor via pygame."""
     try:
-        import pygame
-        if pygame.display.get_init():
+        from engine.input import Input
+        Input.set_cursor(visible=not captured, locked=bool(captured))
+    except Exception:
+        try:
+            import pygame
             pygame.mouse.set_visible(not captured)
             pygame.event.set_grab(bool(captured))
-    except Exception:
-        pass
-
-
-def _fix_unlit_gltf_materials(go) -> None:
-    """Work around glTF textures with missing alphaMode rendering black."""
-    for child in [go] + list(getattr(go, "children", [])):
-        mesh = child.get_component(Object3D) if hasattr(child, "get_component") else None
-        if mesh is not None:
-            mesh._uses_texture = False
+        except Exception:
+            pass
 
 
 class BulletVisual(Script):
@@ -331,7 +326,6 @@ class LanShooterScene(Scene3D):
             model_path = WEAPONS_DIR / filename
             if model_path.exists():
                 go = self.load_object(str(model_path))
-                _fix_unlit_gltf_materials(go)
             else:
                 go = self.add_object(create_cube(0.25, color=(0.3, 0.3, 0.35)))
             go.name = f"Viewmodel_{preset}"

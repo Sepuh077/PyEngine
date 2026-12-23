@@ -4,6 +4,8 @@ PyEngine CLI - Command line interface for creating and managing projects.
 Usage:
     pyengine startproject <name>    Create a new project
     pyengine --2d startproject <name>    Create a new 2D project
+    pyengine startproject --fps <name>    Create a first-person shooter project
+    pyengine --fps startproject <name>    Create a first-person shooter project
     pyengine build                  Build executable
     pyengine run                    Run the project
     pyengine editor                 Launch the editor
@@ -29,6 +31,7 @@ if _project_root not in sys.path:
     sys.path.insert(0, _project_root)
 
 import argparse
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -783,7 +786,37 @@ env/
 # ============================================================================
 
 
-def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d: bool = False) -> Path:
+FPS_TEMPLATE_DIR = Path(_engine_pkg_dir) / "templates" / "fps"
+
+
+def _copy_fps_template(project_path: Path, project_name: str) -> None:
+    """Copy the FPS starter template into a new project.
+
+    The built arena lives in scenes/main.scene. Text templates receive the
+    project name; models and the scene file are copied as they are.
+    """
+    template = FPS_TEMPLATE_DIR
+    if not (template / "scenes" / "main.scene").is_file():
+        raise FileNotFoundError(f"FPS starter template is missing: {template}")
+
+    for src in sorted(template.rglob("*")):
+        if src.is_dir() or "__pycache__" in src.parts or src.suffix in (".pyc", ".pyo"):
+            continue
+        rel = src.relative_to(template)
+        if rel.as_posix() == "__init__.py":
+            continue
+        dest = project_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if rel.as_posix() in ("main.py", "settings.py", "README.md"):
+            text = src.read_text(encoding="utf-8").replace("{project_name}", project_name)
+            text = text.replace("{{", "{").replace("}}", "}")
+            dest.write_text(text, encoding="utf-8")
+        else:
+            shutil.copy2(src, dest)
+        print(f"  Created {rel.as_posix()}")
+
+
+def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d: bool = False, fps: bool = False) -> Path:
     """
     Create a new PyEngine project with the given name.
 
@@ -791,6 +824,7 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
         project_name: Name of the project
         target_dir: Directory where project will be created (default: current directory)
         use_2d: If True, create a 2D project using the 2D engine instead of 3D
+        fps: If True, create a first-person shooter project whose scene is stored in scenes/main.scene
 
     Returns:
         Path to the created project directory
@@ -815,6 +849,32 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
     (project_path / "assets").mkdir()
     (project_path / "scenes").mkdir()
     (project_path / "scripts").mkdir()
+
+    if fps:
+        if use_2d:
+            print("Error: --fps and --2d cannot be used together.")
+            sys.exit(1)
+        _copy_fps_template(project_path, project_name)
+        for filename, template in (
+            ("requirements.txt", REQUIREMENTS_TXT_TEMPLATE),
+            ("pyproject.toml", PYPROJECT_TEMPLATE),
+            ("build.py", BUILD_PY_TEMPLATE),
+            (".gitignore", GITIGNORE_TEMPLATE),
+        ):
+            (project_path / filename).write_text(template.format(project_name=project_name), encoding="utf-8")
+            print(f"  Created {filename}")
+        if os.name != "nt":
+            build_py = project_path / "build.py"
+            build_py.chmod(build_py.stat().st_mode | 0o111)
+        print(f"\nFPS Project '{project_name}' created successfully!")
+        print(f"  Location: {project_path.absolute()}")
+        print("\nNext steps:")
+        print(f"  cd {project_name}")
+        print("  pip install -r requirements.txt")
+        print("  pyengine editor     # Open scenes/main.scene in the editor")
+        print("  pyengine run        # Play the first-person arena")
+        print("\nThis is a first-person starter. The arena is stored in scenes/main.scene.")
+        return project_path
 
     # Create files
     if use_2d:
@@ -852,7 +912,7 @@ def create_project(project_name: str, target_dir: Optional[Path] = None, use_2d:
         build_py = project_path / "build.py"
         build_py.chmod(build_py.stat().st_mode | 0o111)
 
-    print(f"\n✓ {engine_label} Project '{project_name}' created successfully!")
+    print(f"\n{engine_label} Project '{project_name}' created successfully!")
     print(f"  Location: {project_path.absolute()}")
     print(f"\nNext steps:")
     print(f"  cd {project_name}")
@@ -949,6 +1009,8 @@ Examples:
   pyengine startproject mygame           Create a new 3D project called 'mygame'
   pyengine --2d startproject mygame      Create a new 2D project called 'mygame'
   pyengine startproject --2d mygame      Create a new 2D project called 'mygame'
+  pyengine startproject --fps mygame     Create a first-person shooter project
+  pyengine --fps startproject mygame     Create a first-person shooter project
   pyengine run                           Run the current project
   pyengine build                         Build executable
   pyengine editor                        Launch the editor
@@ -970,6 +1032,12 @@ Examples:
         dest="global_use_2d",
         help=argparse.SUPPRESS,  # Hidden from general help, shown in startproject
     )
+    parser.add_argument(
+        "--fps",
+        action="store_true",
+        dest="global_fps",
+        help="Create a first-person shooter project with startproject (scene stored in scenes/main.scene)",
+    )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -977,7 +1045,7 @@ Examples:
     startproject_parser = subparsers.add_parser(
         "startproject",
         help="Create a new PyEngine project",
-        description="Create a new PyEngine project with the given name. Use --2d for a 2D project.",
+        description="Create a new PyEngine project with the given name. Use --2d for a 2D project, or --fps for a first-person shooter starter.",
     )
     startproject_parser.add_argument("name", help="Name of the project to create")
     startproject_parser.add_argument(
@@ -992,6 +1060,12 @@ Examples:
         dest="use_2d",
         action="store_true",
         help="Create a 2D project using the 2D engine (Window2D, Scene2D, Object2D, etc.) instead of 3D",
+    )
+    startproject_parser.add_argument(
+        "--fps",
+        dest="fps",
+        action="store_true",
+        help="Create a first-person shooter project. The arena is stored in scenes/main.scene with colliders and scripts attached, so the editor shows the built scene",
     )
 
     # build command
@@ -1054,7 +1128,10 @@ Examples:
 
     if args.command == "startproject":
         use_2d = getattr(args, "use_2d", False) or getattr(args, "global_use_2d", False)
-        create_project(args.name, args.directory, use_2d)
+        fps = getattr(args, "fps", False) or getattr(args, "global_fps", False)
+        if use_2d and fps:
+            parser.error("--fps and --2d cannot be used together")
+        create_project(args.name, args.directory, use_2d, fps=fps)
     elif args.command == "build":
         cmd_build(args)
     elif args.command == "run":

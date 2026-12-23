@@ -230,6 +230,18 @@ class Weapon(Component):
         self._crosshair_listeners = []
         self._shot_spread = None
 
+    def _after_deserialize(self) -> None:
+        if not isinstance(getattr(self, "rng", None), random.Random):
+            self.rng = random.Random()
+        if not isinstance(getattr(self, "crosshair_settings", None), type(crosshair_preset("rifle"))):
+            self.crosshair_settings = crosshair_preset(getattr(self, "display_name", "rifle"))
+        ch = getattr(self, "_crosshair", None)
+        if not isinstance(ch, Crosshair):
+            self._crosshair = None
+        listeners = getattr(self, "_crosshair_listeners", None)
+        self._crosshair_listeners = [c for c in (listeners or []) if isinstance(c, Crosshair)]
+        self._shot_spread = None
+
     def set_crosshair(self, base_angle=None, style=None, **kwargs) -> "Weapon":
         """Set this weapon crosshair base angle, style, and bloom options.
 
@@ -668,6 +680,14 @@ class Shooter(Script):
         self._hit_flash = 0.0
         self._last_result: Optional[FireResult] = None
         self._crosshair = None
+
+    def _after_deserialize(self) -> None:
+        ch = getattr(self, "_crosshair", None)
+        if isinstance(ch, Crosshair):
+            ch.attach(self)
+        else:
+            self._crosshair = None
+        self._last_result = None
 
     @property
     def crosshair(self) -> Crosshair:

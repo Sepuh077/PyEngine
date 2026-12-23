@@ -28,7 +28,7 @@ _ALIASES: Dict[tuple, tuple] = {
 # Skip-key groups by class name for prefab serialization
 _SERIALIZE_SKIP: Dict[str, frozenset] = {
     "Object3D": frozenset({
-        "_local_min", "_local_max", "_local_radius", "_uv",
+        "_local_min", "_local_max", "_local_radius", "_uv", "_loaded_uses_texture",
     }),
     "Object2D": frozenset({
         "_sprite_surface", "_texture_dirty",
@@ -41,6 +41,18 @@ _SERIALIZE_SKIP: Dict[str, frozenset] = {
     }),
     "Transform": frozenset({
         "_children",
+    }),
+    "Weapon": frozenset({
+        "rng", "_crosshair", "_crosshair_listeners", "_shot_spread",
+    }),
+    "Shooter": frozenset({
+        "_last_result",
+    }),
+    "Health": frozenset({
+        "on_damaged", "on_died",
+    }),
+    "Projectile": frozenset({
+        "source", "ignore",
     }),
 }
 
@@ -79,6 +91,27 @@ def resolve_component_class(module_name: str, class_name: str) -> Type[Component
     alias = _ALIASES.get((mod, cls_name))
     if alias:
         mod, cls_name = alias
+
+    import sys
+
+    # Project scripts can be reloaded. Use the class that is live in the
+    # currently imported module, and re-import if that module was dropped.
+    if mod == "scripts" or mod.startswith("scripts."):
+        already = sys.modules.get(mod)
+        if already is not None:
+            existing_cls = getattr(already, cls_name, None)
+            if isinstance(existing_cls, type) and issubclass(existing_cls, Component):
+                register_component_type(existing_cls)
+                return existing_cls
+        else:
+            try:
+                module = importlib.import_module(mod)
+            except ImportError:
+                module = None
+            comp_cls = getattr(module, cls_name, None) if module is not None else None
+            if isinstance(comp_cls, type) and issubclass(comp_cls, Component):
+                register_component_type(comp_cls)
+                return comp_cls
 
     # Prefer registry when the class name is registered
     reg = _BY_NAME.get(cls_name)

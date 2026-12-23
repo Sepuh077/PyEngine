@@ -530,6 +530,9 @@ class Window2D(WindowBase):
         self._2d_surface.fill((0, 0, 0, 0))
         if self._current_scene:
             self._current_scene.on_draw()
+            draw_scripts = getattr(self._current_scene, "_draw_script_overlays", None)
+            if draw_scripts is not None and not getattr(self, "show_editor_overlays", False):
+                draw_scripts(self)
         self.on_draw()
         self._render_2d_overlay()
 

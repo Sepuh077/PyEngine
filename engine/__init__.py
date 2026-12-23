@@ -94,3 +94,6 @@ __all__ = [
     "LanDiscoveryBroadcaster",
     "LanDiscoveryClient",
 ]
+
+from .input.input import install_pygame_cursor_hooks as _install_pygame_cursor_hooks
+_install_pygame_cursor_hooks()

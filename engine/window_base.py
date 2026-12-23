@@ -127,6 +127,8 @@ class WindowBase:
         self._use_pygame_events = use_pygame_events and use_pygame_window
 
         pygame.init()
+        from engine.input.input import install_pygame_cursor_hooks
+        install_pygame_cursor_hooks()
 
         if self._use_pygame_window:
             flags = pygame.OPENGL | pygame.DOUBLEBUF
@@ -137,6 +139,8 @@ class WindowBase:
             except TypeError:
                 pygame.display.set_mode((width, height), flags)
             pygame.display.set_caption(title)
+            from engine.input.input import apply_cursor_to_pygame
+            apply_cursor_to_pygame()
             pygame.event.set_allowed([
                 pygame.QUIT,
                 pygame.KEYDOWN,

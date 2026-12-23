@@ -15,3 +15,4 @@ include README.md
 include pyproject.toml
 include setup.py
 include requirements.txt
+recursive-include engine/templates/fps *
