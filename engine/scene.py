@@ -485,6 +485,10 @@ class Scene:
     def on_update(self):
         pass
 
+    def on_late_update(self):
+        """Called after every LateUpdate, just before the frame is rendered."""
+        pass
+
     def on_draw(self):
         pass
 

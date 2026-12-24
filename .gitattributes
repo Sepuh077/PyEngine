@@ -4,3 +4,6 @@
 
 # Bundled crosshair sprites are tiny and must be present without Git LFS.
 engine/d3/assets/crosshairs/*.png -filter -diff -merge -text
+
+# Bundled skinned character models are stored directly in git, not LFS.
+engine/d3/assets/characters/* -filter -diff -merge -text

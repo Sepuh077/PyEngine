@@ -29,6 +29,7 @@ from engine.gameobject import GameObject, Prefab
 from engine.component import Component, Script, WaitForSeconds, WaitEndOfFrame, Time, InspectorField, InspectorFieldType, Tag, serializable
 from engine.transform import Transform
 from engine.d3.object3d import Object3D, create_cube, create_sphere, create_plane
+from engine.d3.skinned import SkinnedMesh3D, character_asset, load_shared_model
 from engine.d3.camera import Camera3D, Viewport, ClearFlags, RenderLayer
 from engine.d3.light import Light3D, DirectionalLight3D, PointLight3D
 from engine.graphics.material import (
@@ -191,6 +192,9 @@ __all__ = [
     'create_target',
     'spawn_projectile',
     'Object3D',
+    'SkinnedMesh3D',
+    'character_asset',
+    'load_shared_model',
     'create_cube',
     'create_sphere',
     'create_plane',

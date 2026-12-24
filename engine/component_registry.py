@@ -27,6 +27,14 @@ _ALIASES: Dict[tuple, tuple] = {
 
 # Skip-key groups by class name for prefab serialization
 _SERIALIZE_SKIP: Dict[str, frozenset] = {
+    "SkinnedMesh3D": frozenset({
+        "_local_min", "_local_max", "_local_radius", "_uv", "_loaded_uses_texture",
+        "model_asset", "player", "_parts", "_bind_positions", "_bind_normals", "_skin_colors",
+        "_skin_uvs", "_skin_faces", "_corners", "_flat", "_globals", "skinned_positions",
+        "skinned_normals", "_skinned_positions", "_skinned_normals", "_animator_driver", "_last_clock",
+        "_skin_ctx", "_gpu_skin", "_gpu_skin_dst", "_skin_bind_pos", "_skin_bind_nrm",
+        "_skin_joints", "_skin_weights", "_skin_palette", "_skin_offsets", "_skin_rigid",
+    }),
     "Object3D": frozenset({
         "_local_min", "_local_max", "_local_radius", "_uv", "_loaded_uses_texture",
     }),

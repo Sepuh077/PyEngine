@@ -812,6 +812,12 @@ class WindowBase:
             if scene is not None and hasattr(scene, '_flush_deferred'):
                 scene._flush_deferred()
 
+            # Scene-level LateUpdate: runs after every script LateUpdate, so
+            # camera-attached objects see the camera of this frame.
+            late_hook = getattr(self._current_scene, 'on_late_update', None)
+            if late_hook is not None:
+                late_hook()
+
         self._render()
         ctrl = getattr(self, "_gc_controller", None)
         if ctrl is not None:

@@ -280,3 +280,88 @@ class Animator(Component):
     def update(self):
         """Advance the current state's clip by the appropriate delta time."""
         self._current_state.update(Time.delta_time if self.update_mode == AnimatorUpdateMode.SCALED else Time.unscaled_delta_time)
+
+
+class SkeletalAnimatorClip:
+    """Adapter that lets an AnimatorState drive a skeletal clip.
+
+    Animator calls clip.start() when a state becomes active and
+    clip.update(dt) on every tick. This adapter forwards those calls to
+    a SkinnedMesh3D so the existing Animator state machine can play and
+    crossfade skeletal clips.
+
+    Args:
+        target: The SkinnedMesh3D to drive.
+        clip: Name of a skeletal clip on that mesh.
+        fade: Crossfade time in seconds when this state becomes active.
+        loop: Whether the clip loops. None keeps the clip's own setting.
+        speed: Playback speed.
+    """
+
+    def __init__(self, target, clip: str, fade: float = 0.2, loop=None, speed: float = 1.0):
+        self.target = target
+        self.clip_name = clip
+        self.fade = float(fade)
+        self.loop = loop
+        self.speed = float(speed)
+        self._owner_state = None
+        target.bind_animator_driver(self)
+
+    def start(self):
+        self.target._animator_enter(self)
+
+    def update(self, dt):
+        self.target._animator_advance(self, dt)
+
+    def finish(self):
+        pass
+
+
+class SkeletalAnimatorState(AnimatorState):
+    """AnimatorState whose clip is a skeletal clip on a SkinnedMesh3D."""
+
+    def __init__(self, name: str, target, clip: str, fade: float = 0.2, loop=None, speed: float = 1.0):
+        adapter = SkeletalAnimatorClip(target, clip, fade=fade, loop=loop, speed=speed)
+        super().__init__(name, adapter)
+        adapter._owner_state = self
+        self.skeletal = adapter
+
+
+def skeletal_state(name: str, target, clip: str, fade: float = 0.2, loop=None, speed: float = 1.0) -> SkeletalAnimatorState:
+    """Create an AnimatorState that plays a skeletal clip on target."""
+    return SkeletalAnimatorState(name, target, clip, fade=fade, loop=loop, speed=speed)
+
+class SkeletalAnimator(Animator):
+    """Animator that drives a SkinnedMesh3D.
+
+    Behaves like Animator. States should be SkeletalAnimatorState instances
+    bound to the same mesh. Existing Animator states keep working.
+    """
+
+    _skeletal_animator = True
+
+    def __init__(self, target=None, update_mode: AnimatorUpdateMode = AnimatorUpdateMode.SCALED):
+        super().__init__(update_mode=update_mode)
+        self.target = target
+
+    def add_clip_state(self, name: str, clip: str, *, is_initial: bool = False, fade: float = 0.2,
+                       loop=None, speed: float = 1.0) -> SkeletalAnimatorState:
+        if self.target is None:
+            raise ValueError("SkeletalAnimator has no target SkinnedMesh3D")
+        state = SkeletalAnimatorState(name, self.target, clip, fade=fade, loop=loop, speed=speed)
+        self.register_state(state, is_initial=is_initial)
+        return state
+
+    def start(self):
+        """Enter the initial state once. A later start keeps the current state."""
+        if self._current_state is not None and getattr(self, "_skeletal_started", False):
+            return
+        super().start()
+        self._skeletal_started = True
+
+    def play_state(self, name: str) -> None:
+        state = self._states.get(name)
+        if state is None:
+            raise KeyError(f"No animator state named {name!r}")
+        if state is not self._current_state:
+            self._set_state(state)

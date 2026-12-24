@@ -149,7 +149,7 @@ class GameObject:
                     "Remove the existing one with remove_component() first "
                     "if you intend to replace it."
                 )
-        elif cls_name == "Animator":
+        elif cls_name == "Animator" or getattr(component, "_skeletal_animator", False):
             existing = self._animator
             if existing is not None:
                 if existing is component:
@@ -193,7 +193,7 @@ class GameObject:
         if cls_name in ("Rigidbody3D", "Rigidbody2D", "Rigidbody"):
             self._rigidbody = component
             self._refresh_updatable_registration()
-        elif cls_name == "Animator":
+        elif cls_name == "Animator" or getattr(component, "_skeletal_animator", False):
             self._animator = component
             self._refresh_updatable_registration()
         elif cls_name in ("ParticleSystem", "ParticleSystem2D"):
@@ -204,7 +204,7 @@ class GameObject:
             self._refresh_updatable_registration()
         elif cls_name == "Object2D":
             self._object2d = component
-        elif cls_name == "Object3D":
+        elif cls_name == "Object3D" or getattr(component, "_skinned_dynamic", False):
             self._object3d = component
 
         scene = getattr(self, '_scene', None)
@@ -715,7 +715,7 @@ class GameObject:
         # Store the raw serialized state for second-pass resolution
         component._serialized_state = state
 
-        if class_name == "Object3D":
+        if class_name == "Object3D" or getattr(component, "_skinned_dynamic", False):
             GameObject._restore_object3d_geometry(component)
 
         if class_name == "Object2D":

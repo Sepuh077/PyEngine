@@ -33,7 +33,7 @@ python -m pytest tests/ -q
 | **Scripts** | Unity-like lifecycle: `awake` / `start` / `fixed_update` / `update` / `late_update` (empty hooks are **not** called) |
 | **Physics** | Colliders, rigidbodies, friction/bounce materials, continuous collision, raycasts, collider groups |
 | **Shooter** | Hitscan + projectile weapons, health/damage, magazines, recoil, splash, first-person `Shooter` |
-| **Animation** | Keyframes, clips, Animator state machine (parameters & transitions) |
+| **Animation** | Keyframes, clips, Animator state machine (parameters & transitions), skeletal animation from glTF / GLB |
 | **Particles** | Pooled emitters, shapes (sphere/cone/box), lifetime curves, bursts |
 | **UI** | Labels, buttons, checkboxes, sliders, progress bars, panels (`scene.canvas`) |
 | **Audio** | `AudioClip`, `AudioSource`, `AudioListener` (pygame.mixer, 2D/3D blend) |
@@ -292,6 +292,7 @@ Runnable demos in `examples/`:
 | `example_multi_camera.py` | Minimap / multi-view |
 | `example_particles.py` | Particle system |
 | `example_animation.py` | Animator state machine |
+| `example_skeletal_fps.py` | Skinned characters in a first-person range |
 | `example_2d_game.py` / `example_2d_ui.py` / `example_2d_shaders.py` | 2D stack |
 | `example_audio.py` | Audio |
 | `example_scriptable_object.py` / `example_serialization.py` | Data & save/load |
@@ -347,6 +348,26 @@ class Range(Scene3D):
 ```
 
 `create_shooter` is a first-person body plus `Health`, rifle / shotgun / rocket presets, and `Shooter` (fire, reload, switch). `hitscan()` and `apply_hit()` are public if you want a custom gun. See `examples/example_shooter.py`.
+
+### Skeletal animation
+
+`SkinnedMesh3D` loads a skinned glTF / GLB character: bone hierarchy, skin weights and animation clips. Clips can be played, crossfaded, blended and layered on part of the skeleton.
+
+```python
+from engine.d3 import GameObject, SkinnedMesh3D, character_asset
+
+hero = GameObject("Hero")
+body = SkinnedMesh3D(character_asset("kenney_medium.glb"), height=1.8, autoplay="Idle")
+hero.add_component(body)
+
+body.play("Walk", fade=0.2)                 # crossfade into Walk
+body.blend("Walk", "Run", 0.35)             # phase-synced locomotion blend
+body.play_overlay("Shoot", bones=["Chest"]) # upper-body layer over the legs
+```
+
+Skinning runs on the GPU with transform feedback when the context supports it, and falls back to the CPU otherwise. Pass `skinning="cpu"` to `SkinnedMesh3D`, or set `PYENGINE_SKINNING=cpu`, to force the CPU path. `mesh.skinning_backend` reports which path deformed the mesh.
+
+`SkeletalAnimator` drives a `SkinnedMesh3D` from the existing Animator state machine. Bundled characters and their licenses are listed in `engine/d3/assets/characters/CREDITS.md`. See `examples/example_skeletal_fps.py`.
 
 ### Crosshair
 
@@ -514,7 +535,7 @@ python bench_cython.py
 
 ### Rendering & lights
 
-`Object3D`, `Camera3D`, `Viewport`, `ClearFlags`, `RenderLayer`, materials (`Unlit`, `Lit`, `Specular`, `Emissive`, `Transparent`, `Skybox`), `Shader` / `ShaderMaterial`, `DirectionalLight3D`, `PointLight3D`, shadow maps.
+`Object3D`, `SkinnedMesh3D`, `Camera3D`, `Viewport`, `ClearFlags`, `RenderLayer`, materials (`Unlit`, `Lit`, `Specular`, `Emissive`, `Transparent`, `Skybox`), `Shader` / `ShaderMaterial`, `DirectionalLight3D`, `PointLight3D`, shadow maps.
 
 ### Physics (3D)
 
@@ -548,7 +569,7 @@ engine/
     shaders/          # default pipeline GLSL (.vert / .frag)
   rendering/          # shared RenderLayer, Viewport, ClearFlags
   physics/            # PhysicsWorld + shared solver constants
-  animation/          # clips + Animator
+  animation/          # clips + Animator + skeletal animation
   graphics/           # materials, shaders, shadows
   ui/                 # canvas widgets
   editor/             # PySide6 editor + mixins/ (play, inspector, prefab, …)

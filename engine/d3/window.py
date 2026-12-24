@@ -1279,6 +1279,13 @@ class Window3D(WindowBase):
         return mesh
 
     def _ensure_mesh(self, obj: Object3D):
+        skinned = getattr(type(obj), "_skinned_dynamic", False)
+        if skinned:
+            obj._bind_skin_context(self._ctx)
+            obj._sync_animation()
+            if getattr(obj, "_mesh", None) is not None and getattr(obj._mesh, "key", None) == obj._mesh_key:
+                obj._flush_gpu_skin()
+                return
         # Fast path: the object already holds the GPU mesh for its current
         # geometry.  Both the shadow pass and the colour pass call this for
         # every object every frame, so skip the key hash + cache lookup.
@@ -1292,9 +1299,13 @@ class Window3D(WindowBase):
         if mesh is None:
             obj._mesh = None
             obj._gpu_initialized = True
+            if skinned:
+                obj._flush_gpu_skin()
             return
 
         if obj._mesh is mesh:
+            if skinned:
+                obj._flush_gpu_skin()
             return
 
         if obj._mesh is None and getattr(obj, "_vao", None) is not None:
@@ -1306,6 +1317,8 @@ class Window3D(WindowBase):
         mesh.ref_count += 1
         obj._mesh = mesh
         obj._gpu_initialized = True
+        if skinned:
+            obj._flush_gpu_skin()
 
     def _release_mesh(self, obj: Object3D):
         if obj._mesh is None:
