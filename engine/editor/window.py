@@ -72,6 +72,15 @@ __all__ = [
 ]
 
 
+def _forward_html_ui(host, kind, event, button=1) -> bool:
+    """Give in-game HTML UI first pick of play-mode mouse events."""
+    canvas = getattr(getattr(host, "_scene", None), "_canvas", None)
+    if canvas is None or not getattr(canvas, "html_documents", None):
+        return False
+    x, y = host._viewport_mouse_to_pixels(event)
+    return canvas.html_event(kind, x, y, button)
+
+
 class EditorWindow(
     PlayModeMixin,
     ScriptableInspectorMixin,
@@ -1255,6 +1264,9 @@ class EditorWindow(
             if self._paused:
                 return
             if button > 0:
+                if _forward_html_ui(self, "down", event, button):
+                    self._sync_play_cursor()
+                    return
                 Input._mouse_buttons.add(button)
                 Input._mouse_down_this_frame.add(button)
                 self._scene.on_mouse_press(event.pos().x(), event.pos().y(), button, 0)
@@ -1327,6 +1339,9 @@ class EditorWindow(
             if self._paused:
                 return
             if button > 0:
+                if _forward_html_ui(self, "up", event, button):
+                    self._sync_play_cursor()
+                    return
                 Input._mouse_buttons.discard(button)
                 Input._mouse_up_this_frame.add(button)
                 self._scene.on_mouse_release(event.pos().x(), event.pos().y(), button, 0)
@@ -1448,6 +1463,9 @@ class EditorWindow(
                 dy = current_pos[1] - self._camera_control['last_mouse_pos'][1]
             self._window._mouse_position = current_pos
             Input._mouse_position = current_pos
+            if _forward_html_ui(self, "move", event):
+                self._camera_control['last_mouse_pos'] = current_pos
+                return
             prev_delta = Input._mouse_delta
             Input._mouse_delta = (prev_delta[0] + dx, prev_delta[1] + dy)
             self._scene.on_mouse_motion(current_pos[0], current_pos[1], dx, dy)

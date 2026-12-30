@@ -1,0 +1,42 @@
+<html>
+<head>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    .card { width: 640px; }
+    .tiles { display: flex; gap: 10px; margin-top: 16px; }
+    .tile { flex: 1; background: rgba(255, 255, 255, 0.05); border-radius: 8px; padding: 10px 12px; }
+    .tile .value { font-size: 26px; font-weight: bold; }
+    th { text-align: left; font-size: 12px; color: #9aa7ba; text-transform: uppercase; border-bottom: 1px solid #344056; }
+    td { padding: 8px; }
+    th:first-child, td:first-child { flex: 0 0 40px; }
+    th:nth-child(2), td:nth-child(2) { flex: 2.5; }
+    tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.04); }
+    tr.me { background: rgba(245, 185, 66, 0.18); color: var(--accent); font-weight: bold; }
+    tr.dead { opacity: 0.5; }
+  </style>
+</head>
+<body>
+  <div class="screen">
+    <div class="card">
+      <h1>Match stats</h1>
+      <div class="muted">Time played {{time:mmss}}</div>
+      <div class="tiles">
+        <div class="tile"><div class="label">Score</div><div class="value">{{score:,}}</div></div>
+        <div class="tile"><div class="label">K / D</div><div class="value">{{kills}} / {{deaths}}</div></div>
+        <div class="tile"><div class="label">Accuracy</div><div class="value">{{accuracy:.1f}}%</div></div>
+        <div class="tile"><div class="label">Damage</div><div class="value">{{damage:,}}</div></div>
+      </div>
+      <h2>Scoreboard</h2>
+      <table>
+        <thead><tr><th>#</th><th>Player</th><th>Kills</th><th>Deaths</th><th>Score</th></tr></thead>
+        <tbody>
+          <tr data-each="(row, i) in board" data-class-me="row.me" data-class-dead="!row.alive">
+            <td>{{i + 1}}</td><td>{{row.name}}</td><td>{{row.kills}}</td><td>{{row.deaths}}</td><td>{{row.score:,}}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted" style="margin: 14px 0 0 0; font-size: 14px">Shots fired: {{shots}} &nbsp; Hits: {{hits}} &nbsp; K/D ratio: {{kd:.2f}}</p>
+    </div>
+  </div>
+</body>
+</html>

@@ -399,18 +399,28 @@ class WindowBase:
             if getattr(self._current_scene.canvas, "has_content", False):
                 self._2d_dirty = True
 
-        if not getattr(self, "_2d_dirty", False):
-            return
+        if getattr(self, "_2d_dirty", False):
+            data = pygame.image.tostring(self._2d_surface, "RGBA", False)
+            self._2d_texture.write(data)
+            self._2d_dirty = False
 
-        data = pygame.image.tostring(self._2d_surface, "RGBA", False)
-        self._2d_texture.write(data)
-        self._2d_dirty = False
+            self._ctx.disable(moderngl.DEPTH_TEST)
+            self._2d_texture.use(location=0)
+            self._overlay_program['tex'].value = 0
+            self._2d_vao.render(moderngl.TRIANGLES)
+            self._ctx.enable(moderngl.DEPTH_TEST)
 
-        self._ctx.disable(moderngl.DEPTH_TEST)
-        self._2d_texture.use(location=0)
-        self._overlay_program['tex'].value = 0
-        self._2d_vao.render(moderngl.TRIANGLES)
-        self._ctx.enable(moderngl.DEPTH_TEST)
+        canvas = getattr(self._current_scene, "_canvas", None) if self._current_scene else None
+        docs = getattr(canvas, "html_documents", None)
+        overlay = getattr(self, "_html_overlay", None)
+        if docs:
+            if overlay is None:
+                from engine.ui.html.overlay import HtmlOverlay
+                overlay = self._html_overlay = HtmlOverlay(self)
+            w, h = self._2d_surface.get_size()
+            overlay.draw(docs, w, h)
+        elif overlay is not None and overlay.textures:
+            overlay.draw((), 0, 0)
 
     # =======================================================================
     # Screen-space drawing helpers (all draw onto self._2d_surface)
@@ -956,6 +966,16 @@ class WindowBase:
         if ctrl is not None:
             ctrl.restore()
         self._cleanup_gpu()
+        overlay = getattr(self, "_html_overlay", None)
+        if overlay is not None:
+            overlay.release()
+            self._html_overlay = None
+        import sys as _sys
+        if "engine.ui.html" in _sys.modules:
+            from engine.ui.html.fonts import clear_font_cache
+            from engine.ui.html.render import clear_render_cache
+            clear_font_cache()
+            clear_render_cache()
         if hasattr(self, '_2d_texture'):
             self._2d_texture.release()
         if hasattr(self, '_2d_vao'):

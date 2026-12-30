@@ -7,6 +7,7 @@ from .widgets import (
     Label, Button, CheckBox, Slider, ProgressBar, Panel
 )
 from .manager import UIManager
+from .html import HtmlDocument, Stats, track_shooter
 
 __all__ = [
     # Core
@@ -23,4 +24,8 @@ __all__ = [
     'Panel',
     # Manager
     'UIManager',
+    # HTML UI
+    'HtmlDocument',
+    'Stats',
+    'track_shooter',
 ]

@@ -88,6 +88,34 @@ class BuildSystem:
 
         return config
     
+    UI_EXTENSIONS = (".html", ".htm", ".css")
+    _UI_SKIP_DIRS = {"venv", "env", ".venv", ".git", "__pycache__", "build", "dist",
+                     "node_modules", "htmlcov", "site-packages", ".idea", ".vscode"}
+
+    def ui_assets(self):
+        """HTML/CSS UI files in the project that include_assets does not cover."""
+        if not self.config.get("include_ui_files", True):
+            return []
+        covered = []
+        for asset in self.config.get("include_assets", []):
+            covered.append((self.project_path / asset).resolve())
+        found = []
+        for folder, dirs, files in os.walk(self.project_path):
+            here = Path(folder)
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in self._UI_SKIP_DIRS and not d.startswith(".")
+                and not d.endswith((".egg-info", ".dist", ".build"))
+                and not (here / d / "pyvenv.cfg").exists()
+                and (here / d).resolve() not in covered
+            )
+            for name in sorted(files):
+                if name.lower().endswith(self.UI_EXTENSIONS):
+                    path = (here / name).resolve()
+                    if path not in covered:
+                        found.append(path.relative_to(self.project_path).as_posix())
+        return found
+
     def build(self, onefile: bool = False, debug: bool = False) -> bool:
         """Build the project executable.
         
@@ -183,6 +211,12 @@ class BuildSystem:
                 args.extend(["--add-data", f"{asset}{os.pathsep}{asset}"])
             elif asset_path.is_file():
                 args.extend(["--add-data", f"{asset}{os.pathsep}."])
+
+        # HTML/CSS UI files kept outside the asset folders
+        for rel in self.ui_assets():
+            dest = os.path.dirname(rel) or "."
+            args.extend(["--add-data", f"{rel}{os.pathsep}{dest}"])
+        args.extend(["--hidden-import", "engine.ui.html"])
         
         # Exclude modules
         for module in self.config.get("exclude_modules", []):
@@ -281,6 +315,10 @@ class BuildSystem:
                 args.extend(["--include-data-dir", f"{asset}={asset}"])
             elif asset_path.is_file():
                 args.extend(["--include-data-files", f"{asset}={asset}"])
+
+        # HTML/CSS UI files kept outside the asset folders
+        for rel in self.ui_assets():
+            args.append(f"--include-data-files={rel}={rel}")
         
         print(f"Running: {' '.join(args)}")
         

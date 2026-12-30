@@ -3,6 +3,8 @@ UI Manager for PyEngine.
 Manages all UI elements, handles input events, and coordinates rendering.
 """
 from typing import List, Optional, Dict, Callable
+import time
+
 import pygame
 
 from .core import UIElement, UIEvent, UILayer
@@ -28,6 +30,78 @@ class UIManager:
         
         # Global event handlers
         self._global_handlers: Dict[str, List[Callable]] = {}
+
+        # HTML/CSS documents (engine.ui.html), drawn above the widgets.
+        self.html_documents: list = []
+        self._html_clock = None
+
+    # -- HTML UI ---------------------------------------------------------
+    def load_html(self, path, css=None, **kwargs):
+        """Load an .html file and show it on this canvas."""
+        from .html import HtmlDocument
+        return self.add_html(HtmlDocument.load(path, css, **kwargs))
+
+    def add_html(self, doc, css=None, **kwargs):
+        """Add an HtmlDocument, or build one from an HTML string."""
+        if isinstance(doc, str):
+            from .html import HtmlDocument
+            doc = HtmlDocument(doc, css, **kwargs)
+        if doc.canvas is not None and doc.canvas is not self:
+            doc.canvas.remove_html(doc)
+        if doc not in self.html_documents:
+            self.html_documents.append(doc)
+        self.html_documents.sort(key=lambda d: d.layer)
+        doc.canvas = self
+        win = getattr(self.scene, "window", None)
+        if win is not None and getattr(win, "width", 0):
+            doc.resize(win.width, win.height)
+        return doc
+
+    def remove_html(self, doc) -> bool:
+        if doc in self.html_documents:
+            self.html_documents.remove(doc)
+            doc.canvas = None
+            return True
+        return False
+
+    @property
+    def html_captures_input(self) -> bool:
+        """True while a modal HTML document is open or an HTML control is held."""
+        return any(d.captures_input for d in self.html_documents)
+
+    def html_event(self, kind: str, x: float, y: float, button: int = 1) -> bool:
+        """Route a mouse event ('move', 'down', 'up', 'wheel') to HTML documents."""
+        docs = self.html_documents
+        if not docs:
+            return False
+        locked = Input._cursor_locked
+        consumed = False
+        for doc in reversed(list(docs)):
+            if kind == "up" and button in doc._captured:
+                doc.mouse_up(x, y, button)
+                return True
+            if not doc.visible:
+                continue
+            if locked and not doc.interactive_when_locked:
+                if doc._hover_chain:
+                    doc._reset_pointer()
+                continue
+            if kind == "move":
+                if consumed:
+                    if doc._hover_chain:
+                        doc._reset_pointer()
+                    continue
+                consumed = doc.mouse_move(x, y) or bool(doc._hover_chain and doc._drag)
+            elif kind == "down":
+                if doc.mouse_down(x, y, button):
+                    return True
+            elif kind == "up":
+                # A press that started in the game must reach the game.
+                if button not in Input._mouse_buttons and doc.mouse_up(x, y, button):
+                    return True
+            elif kind == "wheel" and doc.modal:
+                return True
+        return consumed
     
     @property
     def elements(self) -> List[UIElement]:
@@ -66,6 +140,9 @@ class UIManager:
         for child in self.root_go.transform.children:
             child.parent = None
         self._focused_element = None
+        for doc in self.html_documents:
+            doc.canvas = None
+        self.html_documents.clear()
     
     def clear_layer(self, layer: UILayer):
         """Remove all elements from a specific layer."""
@@ -99,7 +176,21 @@ class UIManager:
     def update(self, dt: float):
         """Update the UI hierarchy."""
         # Note: update is now handled by the GameObject/Component system
-        pass
+        if self.html_documents:
+            # CSS animations run on real time so menus animate while paused.
+            now = time.perf_counter()
+            last = self._html_clock
+            self._html_clock = now
+            real = min(0.1, now - last) if last is not None else 0.0
+            polled = []
+            for doc in list(self.html_documents):
+                if doc.stats in polled:
+                    doc._flush_bindings()
+                    if doc._motion:
+                        doc.advance(real)
+                    continue
+                polled.append(doc.stats)
+                doc.update(dt, real)
     
     def draw(self, surface: pygame.Surface):
         """Draw all enabled UI elements in layer order."""
@@ -140,6 +231,28 @@ class UIManager:
     def process_pygame_event(self, event: pygame.event.Event) -> bool:
         """Convert pygame event to UI event and process. Returns True if handled."""
         ui_event = None
+
+        if self.html_documents:
+            t = event.type
+            if t == pygame.MOUSEMOTION:
+                if self.html_event("move", event.pos[0], event.pos[1]):
+                    Input._mouse_position = tuple(event.pos)
+                    return True
+            elif t == pygame.MOUSEBUTTONDOWN:
+                if event.button in (4, 5):
+                    if self.html_event("wheel", event.pos[0], event.pos[1]):
+                        return True
+                elif self.html_event("down", event.pos[0], event.pos[1], event.button):
+                    return True
+            elif t == pygame.MOUSEBUTTONUP:
+                if event.button in (4, 5):
+                    if self.html_event("wheel", event.pos[0], event.pos[1]):
+                        return True
+                elif self.html_event("up", event.pos[0], event.pos[1], event.button):
+                    return True
+            elif t == pygame.MOUSEWHEEL:
+                if self.html_event("wheel", 0, 0):
+                    return True
         
         if event.type == pygame.MOUSEMOTION:
             ui_event = UIEvent("mouse_move", event.pos[0], event.pos[1])

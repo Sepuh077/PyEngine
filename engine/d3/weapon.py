@@ -182,6 +182,10 @@ def apply_explosion(
     return total
 
 
+# Observers (weapon, source, result) used by stat trackers.
+_fire_observers: list = []
+
+
 @dataclass
 class FireResult:
     fired: bool = False
@@ -396,9 +400,13 @@ class Weapon(Component):
         self._shot_spread = spread
         self._notify_crosshair_fire()
         try:
-            return self._fire_resolved(origin, base, scene, source, ignore, spread, result)
+            result = self._fire_resolved(origin, base, scene, source, ignore, spread, result)
         finally:
             self._shot_spread = None
+        if _fire_observers:
+            for fn in list(_fire_observers):
+                fn(self, source, result)
+        return result
 
     def _fire_resolved(self, origin, base, scene, source, ignore, spread, result) -> FireResult:
         mode = str(self.fire_mode)
@@ -588,6 +596,8 @@ class Projectile(Script):
                 ignore=self.ignore,
             )
         if hit is not None:
+            from engine.d3 import health as _health_mod
+            _health_mod._active_projectile = self
             apply_hit(
                 hit, self.damage,
                 impulse=self.impulse,
@@ -599,6 +609,7 @@ class Projectile(Script):
                     hit.point, self.explosion_radius, self.damage, scene,
                     impulse=self.impulse, source=self.source, ignore=self.ignore,
                 )
+            _health_mod._active_projectile = None
             self.game_object.transform.position = (
                 float(hit.point[0]), float(hit.point[1]), float(hit.point[2]),
             )

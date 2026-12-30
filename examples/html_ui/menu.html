@@ -1,0 +1,32 @@
+<html>
+<head>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    .card { width: 380px; display: flex; flex-direction: column; gap: 10px; }
+    .setting { display: flex; justify-content: space-between; align-items: center; }
+    .setting input[type=range] { width: 150px; accent-color: var(--accent); }
+    input[type=checkbox] { accent-color: var(--accent); }
+    #sens-value { width: 36px; text-align: right; }
+    .group { display: flex; align-items: center; gap: 8px; }
+  </style>
+</head>
+<body>
+  <div class="screen">
+    <div class="card">
+      <h1>Paused</h1>
+      <div class="muted">Score {{score:,}} &middot; {{kills}} kills</div>
+      <button id="resume" class="primary" data-on-click="resume">Resume</button>
+      <button id="stats" data-on-click="open_stats">Match stats</button>
+      <button id="restart" data-on-click="restart">Restart</button>
+      <h2 style="margin-bottom: 0">Settings</h2>
+      <div class="setting">
+        <span>Sensitivity</span>
+        <div class="group"><input id="sens" type="range" min="0.2" max="3" step="0.1" data-bind="sensitivity"><span id="sens-value">{{sensitivity:.1f}}</span></div>
+      </div>
+      <label class="setting"><span>Show FPS</span><input id="show-fps" type="checkbox" data-bind="show_fps"></label>
+      <label class="setting"><span>Enemies shoot back</span><input id="hostile" type="checkbox" data-bind="hostile"></label>
+      <button id="quit" class="danger" style="margin-top: 10px" data-on-click="quit">Quit</button>
+    </div>
+  </div>
+</body>
+</html>

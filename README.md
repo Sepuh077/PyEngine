@@ -35,7 +35,7 @@ python -m pytest tests/ -q
 | **Shooter** | Hitscan + projectile weapons, health/damage, magazines, recoil, splash, first-person `Shooter` |
 | **Animation** | Keyframes, clips, Animator state machine (parameters & transitions), skeletal animation from glTF / GLB |
 | **Particles** | Pooled emitters, shapes (sphere/cone/box), lifetime curves, bursts |
-| **UI** | Labels, buttons, checkboxes, sliders, progress bars, panels (`scene.canvas`) |
+| **UI** | Labels, buttons, checkboxes, sliders, progress bars, panels (`scene.canvas`); HTML/CSS UI with live game-stat binding, CSS transitions and animations |
 | **Audio** | `AudioClip`, `AudioSource`, `AudioListener` (pygame.mixer, 2D/3D blend) |
 | **Data** | Prefabs, ScriptableObjects (`.asset`), scene JSON, resources |
 | **Tooling** | `pyengine` CLI (startproject / run / build / editor), Cython hot paths, tests + window integration tests |
@@ -293,6 +293,7 @@ Runnable demos in `examples/`:
 | `example_particles.py` | Particle system |
 | `example_animation.py` | Animator state machine |
 | `example_skeletal_fps.py` | Skinned characters in a first-person range |
+| `example_html_ui.py` | Animated HTML/CSS HUD, stats screen and pause menu (markup in `examples/html_ui/`) |
 | `example_2d_game.py` / `example_2d_ui.py` / `example_2d_shaders.py` | 2D stack |
 | `example_audio.py` | Audio |
 | `example_scriptable_object.py` / `example_serialization.py` | Data & save/load |
@@ -449,6 +450,86 @@ btn.on("click", lambda *_: print("restart"))
 self.canvas.add(btn)
 ```
 
+### HTML & CSS UI
+
+In-game HUDs, menus and scoreboards can be written in a subset of HTML and CSS. The engine lays them out and draws them itself, with no browser or extra dependency. See `examples/example_html_ui.py` and `examples/html_ui/`.
+
+```html
+<!-- ui/hud.html -->
+<link rel="stylesheet" href="hud.css">
+<div id="vitals" class="panel" data-class-low="health < 30">
+  <span id="hp">{{health}} / {{max_health}}</span>
+  <progress data-bind="health" data-bind-max="max_health"></progress>
+</div>
+<div>{{ammo}} / {{reserve}} &middot; {{accuracy:.1f}}% &middot; {{time:time}}</div>
+<div data-show="reloading">Reloading</div>
+<div data-each="row in players">{{row.name}} {{row.kills}}</div>
+<button id="resume">Resume</button>
+```
+
+```python
+from engine.ui import Stats, track_shooter
+
+stats = Stats(players=[])
+ui = self.canvas.load_html("ui/hud.html", stats=stats)   # or canvas.add_html("<div>...</div>", css="...")
+tracker = track_shooter(self.player, stats)              # health, ammo, reserve, kills, score, accuracy, fps...
+
+ui.query("#hp").text = "80"
+ui.query("#vitals").classes.toggle("low", True)
+ui.query("#vitals").style.opacity = 0.8
+ui.on("#resume", "click", lambda: print("resume"))
+stats["players"] = [{"name": "Ann", "kills": 3}]
+
+menu = self.canvas.load_html("ui/menu.html", stats=stats, modal=True, layer=10, visible=False)
+```
+
+**API.** Documents: `query` / `query_all` (or `ui["#id"]`), `show()` / `hide()` / `toggle()`, `visible`, `add_css()`, `set_image(name, surface)`, `close()`. Elements: `el.text`, `el.html`, `el.classes` (`add`, `remove`, `toggle`), `el.style`, `el.visible` / `show()` / `hide()`, `el.value`, `el.checked`, `el.rect`, `el.computed_style`, `el.on(event, fn)`. Events: `click`, `change`, `input`, `mousedown`, `mouseup`, `mouseenter`, `mouseleave`, `transitionend`, `animationend`. Callbacks take an event or no argument. `data-on-click="name"` calls a function from `ui.bind_handlers({...})`.
+
+**Input.** Only buttons, inputs, links, elements with input handlers and elements with `pointer-events: auto` take mouse input, so a plain HUD never blocks firing. A `modal=True` document swallows clicks and the mouse wheel while visible. Consumed clicks never reach `Input` or `on_mouse_press`. The UI ignores the mouse while the cursor is locked, unless created with `interactive_when_locked=True`.
+
+**Binding.**
+
+| Markup | Effect |
+|--------|--------|
+| `{{expr}}`, `{{expr:.1f}}` | Text, or any attribute value |
+| `data-bind="expr"` `data-format=","` | Text, progress value, or two-way input value |
+| `data-bind-max="expr"` | Any attribute |
+| `data-class-low="health < 30"` | Toggle a class |
+| `data-show` / `data-hide` | Visibility |
+| `data-style-width="hp + '%'"` | Inline style |
+| `data-each="(row, i) in rows"` | Repeat the element per list item (optional `data-key`) |
+
+Formats are Python format specs or `int`, `comma`, `time`, `mmss`, `percent` (0.5 → 50%), `compact`, `signed`, `upper`; add more with `register_format` from `engine.ui.html`. Expressions support arithmetic, comparisons, `and`/`or`/`not` and helpers such as `min`, `max`, `round`, `clamp`, `len` and `pct(value, total)`. `Stats` ignores unchanged values and only the bindings that use a changed key run again. Besides `stats[key] = value` there are `stats.update(...)`, `stats.add(key, n)`, `stats.push(key, item, limit=5, front=True)` and `stats.compute(key, fn, deps)`. After editing a list or dict in place call `stats.touch(key)`. `track_shooter` publishes `health`, `max_health`, `health_pct`, `alive`, `weapon`, `ammo`, `magazine`, `reserve`, `reloading`, `kills`, `deaths`, `score`, `shots`, `hits`, `accuracy`, `damage`, `kd`, `time` and `fps`. Health and weapon keys need `Health` and `Shooter`/`Weapon` components on the player. `health_pct` and `accuracy` are 0–100. The returned tracker has `add_kill()`, `add_score(n)`, `reset()` and `detach()`.
+
+**Supported CSS.** Tag, `.class`, `#id`, attribute, descendant, child and sibling selectors; `:hover`, `:active`, `:checked`, `:disabled`, `:first-child`, `:nth-child()`. Box model (border-box by default), `position` relative/absolute/fixed, flexbox, `gap`, colors, linear gradients, borders, `border-radius`, `box-shadow`, `text-shadow`, `opacity`, fonts, `text-align`, `transform`, `var()`, simple `calc()` and width/height media queries. Units: `px`, `%`, `em`, `rem`, `vw`, `vh`, `vmin`, `vmax`. Unsupported CSS logs one warning and is skipped. `<img src="engine:crosshairs/kenney_cross.png">` loads a bundled engine asset.
+
+**Percentage sizing.** `%` sizes are relative to the parent's content box. `body` fills the window, so `width: 50%; height: 100%` on a direct child covers half the screen, and layout follows window resizes. A percentage `height` needs a parent with a definite height; otherwise it acts like `auto`. Use `vw`/`vh` to size against the window from anywhere, e.g. `width: calc(100vw - 40px)`. For a custom bar, bind `data-style-width="health_pct + '%'"`.
+
+**Transitions and animations.**
+
+```css
+button { background: #273145; transition: background-color 0.15s ease-out, transform 0.15s ease-out; }
+button:hover { background: #34425c; transform: translateX(4px); }
+
+.menu { animation: fade-in 0.25s ease-out both; }
+.low  { animation: pulse 0.9s ease-in-out infinite alternate; }
+@keyframes fade-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes pulse   { from { opacity: 1; } to { opacity: 0.55; } }
+```
+
+- `transition` and its longhands (`-property`, `-duration`, `-delay`, `-timing-function`), including comma-separated lists. Transitions start when a class, `:hover`/`:active`, inline style or binding changes a value. Interrupting one continues from the current value.
+- `@keyframes` with `from`, `to` and percentages, and `animation` with `-name`, `-duration`, `-timing-function`, `-delay`, `-iteration-count` (or `infinite`), `-direction`, `-fill-mode` and `-play-state`. An animation restarts each time its element or document is shown.
+- Easing: `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`, `steps()`.
+- Animatable: `opacity`, `transform` (`translate`, `scale`, `rotate`), `color`, `background-color`, `border-color`, shadows, `width`, `height`, offsets, `margin`, `padding`, `gap`, `font-size` and other numeric properties.
+- Events `transitionend` (`e.property_name`) and `animationend` (`e.animation_name`), also as `data-on-animationend="name"`.
+- Add `data-key="row.id"` to a `data-each` row so each row keeps its element when items are inserted or removed, and only new rows play their entrance animation.
+
+Animations run on real time, so menus keep animating while `Time.scale = 0`. Outside a window, call `ui.advance(dt)`. `ui.animating` tells whether anything is running and `ui.animations_enabled = False` (set before the first frame) turns them off. Prefer `opacity` and `transform`: they reuse a cached image of the element and never recompute layout. Animating `width` or `margin` recomputes layout every frame.
+
+Not supported: JavaScript, grid, floats, `transform-origin` (always the center), skew, transitions to or from `auto`, animated gradients, pseudo-elements, scrolling and text inputs.
+
+Layout is cached and only changed regions are repainted and uploaded, so an idle HUD costs almost nothing per frame.
+
 ### Scriptable objects
 
 ```python
@@ -547,7 +628,7 @@ python bench_cython.py
 
 ### UI
 
-`UIManager` (`scene.canvas`), `Label`, `Button`, `CheckBox`, `Slider`, `ProgressBar`, `Panel`.
+`UIManager` (`scene.canvas`), `Label`, `Button`, `CheckBox`, `Slider`, `ProgressBar`, `Panel`. HTML UI: `canvas.load_html` / `add_html` / `remove_html`, `HtmlDocument`, `Element`, `Event`, `Stats`, `ShooterStats`, `track_shooter`, `register_format` (`engine.ui.html`).
 
 ### Audio
 
@@ -572,11 +653,13 @@ engine/
   animation/          # clips + Animator + skeletal animation
   graphics/           # materials, shaders, shadows
   ui/                 # canvas widgets
+    html/             # HTML/CSS UI, stat binding, CSS animations
   editor/             # PySide6 editor + mixins/ (play, inspector, prefab, …)
   input/              # Input, Keys
   types/              # Vector2/3, Color, Quaternion
   cython/             # accelerated .pyx modules (generated .c gitignored)
 examples/             # demos
+  html_ui/            # markup and styles for example_html_ui.py
 tests/                # pytest suite (+ optional window tests)
 example/              # sample assets (meshes, glTF)
 bench_cython.py
@@ -594,7 +677,7 @@ pyengine build --onefile
 pyengine build --backend nuitka
 ```
 
-Uses project `pyproject.toml` `[tool.pyengine.build]` when present. Prefer testing the build on a machine without your toolchain installed.
+Uses project `pyproject.toml` `[tool.pyengine.build]` when present. `.html` and `.css` files outside `include_assets` are bundled automatically (set `include_ui_files = false` to disable). Prefer testing the build on a machine without your toolchain installed.
 
 ---
 

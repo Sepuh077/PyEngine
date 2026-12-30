@@ -11,6 +11,16 @@ from engine.component import Component, InspectorField
 from engine.component_registry import register_component
 
 
+# Observers (health, amount, source, killed, projectile) used by stat trackers.
+_damage_observers: list = []
+_active_projectile = None
+
+
+def _notify(health, amount, source, killed):
+    for fn in list(_damage_observers):
+        fn(health, amount, source, killed, _active_projectile)
+
+
 @register_component
 class Health(Component):
     """Hit points, teams, and death.
@@ -108,6 +118,9 @@ class Health(Component):
         if self.on_damaged is not None:
             self.on_damaged(self, applied, source)
 
+        died = float(self.current) <= 0.0 and self._alive
+        if _damage_observers:
+            _notify(self, applied, source, died)
         if float(self.current) <= 0.0:
             self._die(source)
         return applied
@@ -116,6 +129,8 @@ class Health(Component):
         if not self.is_alive:
             return
         self.current = 0.0
+        if _damage_observers:
+            _notify(self, 0.0, source, True)
         self._die(source)
 
     def _same_team(self, source: Any) -> bool:
