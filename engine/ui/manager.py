@@ -75,6 +75,8 @@ class UIManager:
         if not docs:
             return False
         locked = Input._cursor_locked
+        if kind in ("down", "up") and _rebind_capture(self, kind, button):
+            return True
         consumed = False
         for doc in reversed(list(docs)):
             if kind == "up" and button in doc._captured:
@@ -252,6 +254,7 @@ class UIManager:
                     return True
             elif t == pygame.MOUSEWHEEL:
                 if self.html_event("wheel", 0, 0):
+                    _rebind_wheel(getattr(event, "y", 0))
                     return True
         
         if event.type == pygame.MOUSEMOTION:
@@ -303,3 +306,28 @@ class UIManager:
         if self._focused_element:
             self._focused_element.blur()
         self._focused_element = None
+
+
+_swallowed = set()
+
+
+def _rebind_capture(canvas, kind, button) -> bool:
+    """While waiting for a new binding, mouse presses go to the listener."""
+    if kind == "up":
+        if button in _swallowed:
+            _swallowed.discard(button)
+            return True
+        return False
+    _swallowed.discard(button)
+    if not any(d.visible and d.modal for d in canvas.html_documents):
+        return False
+    from engine.input.actions import capture_ui_press
+    if capture_ui_press(button):
+        _swallowed.add(button)
+        return True
+    return False
+
+
+def _rebind_wheel(dy) -> bool:
+    from engine.input.actions import capture_ui_wheel
+    return capture_ui_wheel(dy)

@@ -664,6 +664,23 @@ class Component:
             return self.game_object.scene
         return None
 
+    def listen(self, event, callback=None, *, local: bool = False, **kw):
+        """Subscribe to a gameplay event for as long as this component lives.
+
+        local=True only hears events about this component's own object.
+        """
+        from engine import events as ev
+        bus = ev.bus_for(self) if local else ev.events
+        kw.setdefault("owner", self)
+        return bus.subscribe(event, callback, **kw)
+
+    def emit_event(self, event, /, **payload):
+        """Emit a gameplay event about this component's object."""
+        from engine import events as ev
+        payload.setdefault("target", self.game_object)
+        payload.setdefault("source", self)
+        return ev.emit_from(self, event, **payload)
+
     def add_component(self, component: "Component") -> "Component":
         if not self.game_object:
             raise AttributeError("Current component must contain 'game_object' before adding a new component!")

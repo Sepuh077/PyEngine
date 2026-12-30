@@ -8,6 +8,7 @@ import threading
 import time
 
 from engine.gameobject import GameObject
+from engine import events as _ev
 from engine.component import Script
 from engine.types import Color, ColorType
 
@@ -80,14 +81,26 @@ class Scene:
 
     # -- Window attachment --------------------------------------------------
 
+    @property
+    def events(self):
+        """Event bus scoped to this scene; events bubble to the global bus."""
+        return _ev.bus_for(self)
+
+    def unload(self):
+        """Drop event subscriptions and input callbacks tied to this scene."""
+        _ev.unload_scene(self)
+
     def _attach_window(self, window):
         self.window = window
+        _ev._scene_shown(self)
         if not self._setup_done:
             self.setup()
             self._setup_done = True
 
     def _detach_window(self):
         self.on_hide()
+        # Subscriptions owned by a hidden scene sleep until it is shown again.
+        _ev._scene_hidden(self)
 
     # -- Object management --------------------------------------------------
 
@@ -135,6 +148,7 @@ class Scene:
         _collect(obj.transform)
         for desc in descendants:
             if desc in self._objects_set:
+                _ev._object_removed(desc)
                 self.objects.remove(desc)
                 self._objects_set.discard(desc)
                 if hasattr(desc, '_scene'):
@@ -142,6 +156,7 @@ class Scene:
                 self._unregister_updatable(desc)
                 self._unregister_fixed_updatable(desc)
                 self._unregister_late_updatable(desc)
+        _ev._object_removed(obj)
         self.objects.remove(obj)
         self._objects_set.discard(obj)
         if hasattr(obj, '_scene'):
@@ -152,6 +167,7 @@ class Scene:
         self.invalidate_component_caches()
 
     def clear_objects(self):
+        _ev._scene_cleared(self)
         for obj in self.objects:
             if hasattr(obj, '_scene'):
                 obj._scene = None

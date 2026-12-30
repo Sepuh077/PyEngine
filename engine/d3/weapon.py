@@ -20,6 +20,7 @@ import numpy as np
 
 from engine.component import Component, InspectorField, Script, Time
 from engine.component_registry import register_component
+from engine.events import listening as _listening, emit_from as _emit
 from engine.d3.health import Health
 from engine.d3.physics.character import (
     CharacterController3D,
@@ -140,6 +141,11 @@ def apply_hit(
                 float(n[1]) * float(impulse) + 0.15 * float(impulse),
                 float(n[2]) * float(impulse),
             ))
+    if _listening and ("hit" in _listening or "*" in _listening):
+        from engine.d3 import health as _health_mod
+        _emit(go, "hit", target=go, hit=hit, point=hit.point, normal=hit.normal,
+              damage=dealt, source=source, health=health,
+              projectile=_health_mod._active_projectile)
     return dealt
 
 
@@ -179,10 +185,12 @@ def apply_explosion(
                 n = _norm(delta) if dist > 1e-6 else np.array([0.0, 1.0, 0.0])
                 kick = float(impulse) * falloff
                 rb.add_force((float(n[0]) * kick, float(n[1]) * kick + 0.4 * kick, float(n[2]) * kick))
+    if _listening and ("explosion" in _listening or "*" in _listening):
+        _emit(source, "explosion", scene=scene, center=c, radius=r, damage=total, source=source)
     return total
 
 
-# Observers (weapon, source, result) used by stat trackers.
+# Legacy observers (weapon, source, result). Prefer the "fire" event in engine.events.
 _fire_observers: list = []
 
 
@@ -356,7 +364,15 @@ class Weapon(Component):
         need = int(self.magazine_size) - int(self.ammo)
         if need <= 0 or int(self.reserve) <= 0:
             return False
-        self._reload = float(self.reload_time)
+        duration = float(self.reload_time)
+        if _listening and ("before_reload" in _listening or "*" in _listening):
+            e = _emit(self, "before_reload", target=self.game_object, weapon=self, duration=duration)
+            if e.cancelled:
+                return False
+            duration = max(1e-3, float(e.duration))
+        self._reload = duration
+        if _listening and ("reload" in _listening or "*" in _listening):
+            _emit(self, "reload", target=self.game_object, weapon=self, duration=duration)
         return True
 
     def _finish_reload(self) -> None:
@@ -364,6 +380,8 @@ class Weapon(Component):
         take = min(need, int(self.reserve))
         self.ammo = int(self.ammo) + take
         self.reserve = int(self.reserve) - take
+        if _listening and ("reload_complete" in _listening or "*" in _listening):
+            _emit(self, "reload_complete", target=self.game_object, weapon=self, amount=take)
 
     def fire(
         self,
@@ -383,6 +401,14 @@ class Weapon(Component):
             if int(self.ammo) <= 0 and self._reload <= 0.0:
                 self.reload()
             return result
+        pre = None
+        if _listening and ("before_fire" in _listening or "*" in _listening):
+            pre = _emit(self if self.game_object is not None else source, "before_fire", scene=scene,
+                        target=self.game_object, weapon=self, source=source,
+                        origin=_as3(origin), direction=_norm(_as3(direction)), spread=None)
+            if pre.cancelled:
+                return result
+            origin, direction = pre.origin, pre.direction
         self._trigger = True
         self.ammo = int(self.ammo) - 1
         rate = max(0.05, float(self.fire_rate))
@@ -397,6 +423,8 @@ class Weapon(Component):
         result.fired = True
 
         spread = self._crosshair_spread()
+        if pre is not None and pre.spread is not None:
+            spread = float(pre.spread)
         self._shot_spread = spread
         self._notify_crosshair_fire()
         try:
@@ -405,7 +433,12 @@ class Weapon(Component):
             self._shot_spread = None
         if _fire_observers:
             for fn in list(_fire_observers):
-                fn(self, source, result)
+                if not getattr(fn, "_event_bridge", False):
+                    fn(self, source, result)
+        if _listening and ("fire" in _listening or "*" in _listening):
+            _emit(self if self.game_object is not None else source, "fire", scene=scene,
+                  target=self.game_object, weapon=self, source=source, result=result,
+                  origin=origin, direction=base)
         return result
 
     def _fire_resolved(self, origin, base, scene, source, ignore, spread, result) -> FireResult:
@@ -682,6 +715,10 @@ class Shooter(Script):
     """
 
     recover = InspectorField(float, default=10.0, min_value=0.0, max_value=40.0)
+    use_actions = InspectorField(
+        bool, default=False,
+        tooltip="Fire, reload and switch weapons from input actions automatically",
+    )
 
     def __init__(self):
         super().__init__()
@@ -748,7 +785,22 @@ class Shooter(Script):
         guns = self.weapons
         if not guns:
             return None
-        self._index = int(index) % len(guns)
+        new = int(index) % len(guns)
+        if _listening and new != self._index:
+            old = guns[self._index] if 0 <= self._index < len(guns) else None
+            if _listening and ("before_weapon_switch" in _listening or "*" in _listening):
+                e = _emit(self, "before_weapon_switch", target=self.game_object, shooter=self,
+                          weapon=guns[new], previous=old, index=new)
+                if e.cancelled:
+                    return old
+                new = int(e.index) % len(guns)
+            self._index = new
+            guns[new].release_trigger()
+            if _listening and ("weapon_switch" in _listening or "*" in _listening):
+                _emit(self, "weapon_switch", target=self.game_object, shooter=self,
+                      weapon=guns[new], previous=old, index=new)
+            return guns[new]
+        self._index = new
         gun = guns[self._index]
         gun.release_trigger()
         return gun
@@ -802,7 +854,60 @@ class Shooter(Script):
         if gun is not None:
             gun.release_trigger()
 
+    def enable_actions(self, actions=None, mapping=None):
+        """Drive this shooter from input actions. Returns the input map used.
+
+        *mapping* renames actions, e.g. {"fire": "primary"}.
+        """
+        import importlib
+        _actions = importlib.import_module("engine.input.actions")
+        return _actions.attach(self, actions, mapping)
+
+    def disable_actions(self) -> None:
+        import importlib
+        _actions = importlib.import_module("engine.input.actions")
+        self.use_actions = False
+        _actions.detach(self)
+        self.release()
+
+    def apply_actions(self, actions) -> Optional[FireResult]:
+        """Apply one frame of input actions. Override to change the controls."""
+        from engine.input.actions import mapping_for
+        names = mapping_for(self)
+
+        def act(name):
+            return actions.find(names.get(name, name)) if names else actions.find(name)
+
+        hp = self.health
+        if hp is not None and not hp.is_alive:
+            self.release()
+            return None
+        count = len(self.weapons)
+        for i in range(min(count, 9)):
+            a = act(f"weapon_{i + 1}")
+            if a is not None and a.just_pressed:
+                self.select(i)
+        a = act("next_weapon")
+        if a is not None and a.just_pressed:
+            self.cycle(1)
+        a = act("prev_weapon")
+        if a is not None and a.just_pressed:
+            self.cycle(-1)
+        a = act("reload")
+        if a is not None and a.just_pressed:
+            self.reload()
+        a = act("fire") or act("primary")
+        if a is not None and (a.pressed or a.just_pressed):
+            if a.just_pressed:
+                self.release()
+            return self.fire(held=True)
+        self.release()
+        return None
+
     def update(self) -> None:
+        if self.use_actions:
+            from engine.input.actions import ensure_attached
+            ensure_attached(self)
         dt = float(getattr(Time, "delta_time", 0.0) or 0.0)
         if dt <= 0.0:
             dt = 1.0 / 60.0
@@ -898,6 +1003,7 @@ def create_shooter(
     team: int = 1,
     weapons: Sequence[str] = ("rifle", "shotgun", "rocket"),
     color=None,
+    use_actions: bool = False,
     **character_kwargs,
 ):
     """First-person body with health, a shooter, and the named weapon presets."""
@@ -917,7 +1023,11 @@ def create_shooter(
         if factory is None:
             raise ValueError(f"Unknown weapon '{name}'. Use: {sorted(factories)}")
         go.add_component(factory())
-    go.add_component(Shooter())
+    shooter = Shooter()
+    go.add_component(shooter)
+    if use_actions:
+        go.get_component(CharacterController3D).enable_actions()
+        shooter.enable_actions()
     return go
 
 

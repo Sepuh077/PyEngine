@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    #hud { position: absolute; inset: 0; pointer-events: none; }
+    #top { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; }
+    .stat { background: var(--panel); padding: 6px 18px; text-align: center; min-width: 96px; }
+    .stat:first-child { border-left: 3px solid var(--accent); }
+    .stat .value { font-size: 24px; font-weight: bold; }
+    #actions { position: absolute; top: 16px; left: 20px; width: 250px; }
+    #log { position: absolute; top: 16px; right: 20px; width: 330px; }
+    .title { margin-bottom: 8px; }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px; font-size: 15px; border-radius: 4px; color: #b8c4d6; }
+    .row.on { background: rgba(245, 185, 66, 0.25); color: #fff; }
+    .key { background: #273145; border: 1px solid #3d4a63; border-radius: 4px; padding: 0 7px; font-size: 13px; color: #eef2f8; }
+    .ev { display: flex; gap: 8px; font-size: 14px; padding: 2px 0; white-space: nowrap; animation: slide 0.25s ease-out; }
+    .ev .name { width: 118px; font-weight: bold; color: #7cc4ff; }
+    .ev.combat .name { color: #ff7a6e; }
+    .ev.world .name { color: #6ee7a0; }
+    .ev.custom .name { color: var(--accent); }
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); tint: #ffffff; }
+    #crosshair.hit { tint: #ff5040; }
+    #prompt { position: absolute; left: 50%; top: 57%; transform: translateX(-50%); font-weight: bold; text-shadow: 1px 1px 0 #000; white-space: nowrap; }
+    #boost { position: absolute; left: 50%; top: 100px; transform: translateX(-50%); color: var(--accent); font-weight: bold; letter-spacing: 2px; text-shadow: 1px 1px 0 #000; animation: pulse 0.5s ease-in-out infinite alternate; }
+    #vitals { position: absolute; left: 24px; bottom: 24px; width: 260px; }
+    #ammo { position: absolute; right: 24px; bottom: 24px; width: 220px; text-align: right; }
+    .big { font-size: 36px; font-weight: bold; line-height: 1; }
+    #vitals progress { width: 100%; height: 10px; margin-top: 8px; accent-color: #4ade80; }
+    #hint { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); font-size: 14px; color: #d5dce8; text-shadow: 1px 1px 0 #000; white-space: nowrap; }
+    @keyframes slide { from { opacity: 0; transform: translateX(30px); } to { opacity: 1; transform: none; } }
+    @keyframes pulse { from { opacity: 1; } to { opacity: 0.5; } }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div id="top">
+      <div class="stat"><div class="label">Score</div><div class="value">{{score}}</div></div>
+      <div class="stat"><div class="label">Kills</div><div class="value">{{kills}}</div></div>
+      <div class="stat"><div class="label">Streak</div><div class="value">{{streak}}</div></div>
+    </div>
+    <div id="boost" data-show="boost > 0">DOUBLE DAMAGE {{boost}}s</div>
+    <div id="actions" class="panel">
+      <div class="label title">Input actions &middot; {{device}}</div>
+      <div class="row" data-each="a in actions" data-class-on="a.on"><span>{{a.label}}</span><span class="key">{{a.key}}</span></div>
+    </div>
+    <div id="log" class="panel">
+      <div class="label title">Event log</div>
+      <div class="ev" data-each="e in log" data-key="e.id" data-class-combat="e.kind == 'combat'" data-class-world="e.kind == 'world'" data-class-custom="e.kind == 'custom'"><span class="name">{{e.name}}</span><span>{{e.text}}</span></div>
+    </div>
+    <img id="crosshair" src="engine:crosshairs/kenney_cross.png" data-class-hit="hit">
+    <div id="prompt" data-show="prompt">{{prompt}}</div>
+    <div id="vitals" class="panel">
+      <div class="label">Health <span data-show="armor">&middot; armor 50%</span></div>
+      <span class="big">{{health}}</span> <span class="muted">/ {{max_health}}</span>
+      <progress data-bind="health" data-bind-max="max_health"></progress>
+    </div>
+    <div id="ammo" class="panel">
+      <div class="label">{{weapon}}</div>
+      <span class="big">{{ammo}}</span> <span class="muted">/ {{reserve}}</span>
+    </div>
+    <div id="hint">{{hint}}</div>
+  </div>
+</body>
+</html>

@@ -45,6 +45,8 @@ class Input(metaclass=_InputMeta):
     _mouse_position: Tuple[int, int] = (0, 0)
     _mouse_delta: Tuple[int, int] = (0, 0)
     _mouse_scroll: Tuple[int, int] = (0, 0)
+    # Sum of every motion event this frame (input actions use it for mouse look).
+    _mouse_delta_total: Optional[Tuple[int, int]] = None
 
     # Cursor request made by game code. The standalone pygame window applies it
     # directly; the editor reads it and mirrors it onto the play viewport.
@@ -62,6 +64,13 @@ class Input(metaclass=_InputMeta):
         cls._mouse_up_this_frame.clear()
         cls._mouse_delta = (0, 0)
         cls._mouse_scroll = (0, 0)
+        cls._mouse_delta_total = None
+
+    @classmethod
+    def get_action(cls, name: str):
+        """The named input action from the global action map."""
+        from .actions import actions
+        return actions.get(name)
 
     # =========================================================================
     # Keyboard

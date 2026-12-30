@@ -9,9 +9,10 @@ from typing import Any, Callable, Optional
 
 from engine.component import Component, InspectorField
 from engine.component_registry import register_component
+from engine.events import listening as _listening, emit_from as _emit
 
 
-# Observers (health, amount, source, killed, projectile) used by stat trackers.
+# Legacy observers (health, amount, source, killed, projectile). Prefer engine.events.
 _damage_observers: list = []
 _active_projectile = None
 
@@ -85,7 +86,18 @@ class Health(Component):
             return 0.0
         before = float(self.current)
         self.current = min(float(self.max_health), before + max(0.0, float(amount)))
-        return float(self.current) - before
+        healed = float(self.current) - before
+        if healed > 0.0 and _listening and ("heal" in _listening or "*" in _listening):
+            _emit(self, "heal", target=self.game_object, health=self, amount=healed)
+        return healed
+
+    def revive(self, amount: Optional[float] = None) -> None:
+        """Bring a dead (or hurt) object back to *amount* health, full by default."""
+        self._alive = True
+        self._invuln = 0.0
+        self.current = float(self.max_health if amount is None else amount)
+        if _listening and ("revive" in _listening or "*" in _listening):
+            _emit(self, "revive", target=self.game_object, health=self)
 
     def apply_damage(
         self,
@@ -109,7 +121,13 @@ class Health(Component):
         )
         if is_head:
             dmg *= float(self.head_multiplier)
-
+        if _listening and ("before_damage" in _listening or "*" in _listening):
+            e = _emit(self, "before_damage", target=self.game_object, health=self, amount=dmg,
+                      source=source, hit=hit, headshot=is_head, projectile=_active_projectile)
+            dmg = float(e.amount)
+            is_head = bool(e.headshot)
+            if e.cancelled or dmg <= 0.0 or not self.is_alive:
+                return 0.0
         applied = min(float(self.current), dmg)
         self.current = float(self.current) - applied
         if float(self.invuln_time) > 0.0:
@@ -121,6 +139,10 @@ class Health(Component):
         died = float(self.current) <= 0.0 and self._alive
         if _damage_observers:
             _notify(self, applied, source, died)
+        if _listening and ("damage" in _listening or "*" in _listening):
+            _emit(self, "damage", target=self.game_object, health=self, amount=applied,
+                  source=source, hit=hit, headshot=is_head, killed=died,
+                  projectile=_active_projectile)
         if float(self.current) <= 0.0:
             self._die(source)
         return applied
@@ -146,6 +168,10 @@ class Health(Component):
         self.current = 0.0
         if self.on_died is not None:
             self.on_died(self, source)
+        if _listening and ("death" in _listening or "*" in _listening):
+            _emit(self, "death", target=self.game_object, health=self, source=source,
+                  killer=getattr(source, "game_object", None) or source,
+                  projectile=_active_projectile)
         if self.destroy_on_death and self.game_object is not None:
             scene = self.game_object.scene
             if scene is not None and hasattr(scene, "destroy"):

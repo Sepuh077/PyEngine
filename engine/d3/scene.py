@@ -401,8 +401,10 @@ class Scene3D(Scene):
         collect_descendants(obj.transform)
         
         # Remove all descendants first (bottom-up)
+        from engine import events as _ev
         for descendant in descendants:
             if descendant in self._objects_set:
+                _ev._object_removed(descendant)
                 # Release GPU resources
                 desc_obj3d = descendant.get_component(Object3D)
                 if desc_obj3d:
@@ -441,6 +443,7 @@ class Scene3D(Scene):
                 if self._main_camera == cam:
                     self._main_camera = self._cameras[0] if self._cameras else None
 
+        _ev._object_removed(obj)
         self.objects.remove(obj)
         self._objects_set.discard(obj)
         if hasattr(obj, '_scene'):
@@ -453,6 +456,8 @@ class Scene3D(Scene):
     
     def clear_objects(self):
         """Remove all objects from scene."""
+        from engine import events as _ev
+        _ev._scene_cleared(self)
         for obj in self.objects:
             obj3d = obj.get_component(Object3D)
             if obj3d:

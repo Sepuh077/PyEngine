@@ -1,0 +1,46 @@
+<html>
+<head>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    .card { width: 760px; display: flex; flex-direction: column; gap: 12px; padding: 22px 28px; }
+    .cols { display: flex; gap: 28px; }
+    .col { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+    .bind { display: flex; justify-content: space-between; align-items: center; }
+    .bind button { width: 140px; padding: 6px 10px; font-size: 15px; }
+    .bind button.wait { border-color: var(--accent); color: var(--accent); }
+    #status { min-height: 22px; color: var(--accent); }
+    .setting { display: flex; justify-content: space-between; align-items: center; }
+    .setting input[type=range] { width: 160px; accent-color: var(--accent); }
+    input[type=checkbox] { accent-color: var(--accent); }
+    .buttons { display: flex; gap: 10px; justify-content: flex-end; }
+  </style>
+</head>
+<body>
+  <div class="screen">
+    <div class="card">
+      <h1>Controls</h1>
+      <div class="muted">Click a binding, then press a key, mouse button or gamepad button. Esc cancels.</div>
+      <div class="cols">
+        <div class="col"><div class="bind" data-each="b in left"><span>{{b.label}}</span><button data-class-wait="b.wait" data-on-click="rebind">{{b.key}}</button></div></div>
+        <div class="col"><div class="bind" data-each="b in right"><span>{{b.label}}</span><button data-class-wait="b.wait" data-on-click="rebind">{{b.key}}</button></div></div>
+      </div>
+      <div id="status">{{status}}</div>
+      <div class="cols">
+        <div class="col">
+          <div class="setting"><span>Sensitivity {{sensitivity:.1f}}</span><input type="range" min="0.2" max="3" step="0.1" data-bind="sensitivity"></div>
+          <label class="setting"><span>Invert look Y</span><input type="checkbox" data-bind="invert_y"></label>
+        </div>
+        <div class="col">
+          <label class="setting"><span>Armor (halves damage taken)</span><input type="checkbox" data-bind="armor"></label>
+          <label class="setting"><span>God mode (cancels damage)</span><input type="checkbox" data-bind="god"></label>
+        </div>
+      </div>
+      <div class="buttons">
+        <button class="danger" data-on-click="quit">Quit</button>
+        <button data-on-click="reset_bindings">Reset defaults</button>
+        <button class="primary" data-on-click="resume">Resume</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

@@ -51,8 +51,20 @@ class ShooterStats:
         self._fps_clock = time.perf_counter()
         self._proj_hit = None
         self.reset()
-        health_mod._damage_observers.append(self._on_damage)
-        weapon_mod._fire_observers.append(self._on_fire)
+        from engine.events import events, GameEvent
+        self._subs = [
+            events.on(GameEvent.DAMAGE, self._damage_event, priority=100),
+            events.on(GameEvent.DEATH, self._death_event, priority=100),
+            events.on(GameEvent.FIRE, self._fire_event, priority=100),
+        ]
+        self._pending_kill = None
+
+        # Code written against the old observer list still reaches this tracker.
+        def bridge(weapon, source, result):
+            self._on_fire(weapon, source, result)
+        bridge._event_bridge = True
+        self._bridge = bridge
+        weapon_mod._fire_observers.append(bridge)
         self.stats.add_updater(self)
         self.update(0.0)
 
@@ -82,6 +94,20 @@ class ShooterStats:
         if source is self.shooter or source is self.player or source is self.health or source is self.weapon:
             return True
         return self.player is not None and _owner(source) is self.player
+
+    def _fire_event(self, e):
+        self._on_fire(e.weapon, e.source, e.result)
+
+    def _damage_event(self, e):
+        self._pending_kill = e.health if e.killed else None
+        self._on_damage(e.health, e.amount, e.source, e.killed, e.projectile)
+
+    def _death_event(self, e):
+        if self._pending_kill is e.health:
+            self._pending_kill = None
+            return
+        # Health.kill() ends a life without a damage event.
+        self._on_damage(e.health, 0.0, e.source, True, e.projectile)
 
     def _on_fire(self, weapon, source, result):
         if weapon is self.weapon or self._mine(source) or (
@@ -155,10 +181,11 @@ class ShooterStats:
             self._fps_clock = now
 
     def detach(self):
-        for lst, fn in ((self._hm._damage_observers, self._on_damage),
-                        (self._wm._fire_observers, self._on_fire)):
-            if fn in lst:
-                lst.remove(fn)
+        for s in self._subs:
+            s.unsubscribe()
+        self._subs = []
+        if self._bridge in self._wm._fire_observers:
+            self._wm._fire_observers.remove(self._bridge)
         self.stats.remove_updater(self)
 
 

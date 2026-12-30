@@ -116,6 +116,45 @@ class BuildSystem:
                         found.append(path.relative_to(self.project_path).as_posix())
         return found
 
+    INPUT_FILES = ("input.json", "input_actions.json", "bindings.json", "input_bindings.json",
+                   "controls.json", "keybinds.json")
+    INPUT_SUFFIXES = (".input.json", ".bindings.json", "_input.json", "_bindings.json")
+
+    def _is_input_file(self, path) -> bool:
+        name = path.name.lower()
+        if name in self.INPUT_FILES or name.endswith(self.INPUT_SUFFIXES):
+            return True
+        try:
+            if path.stat().st_size > 1_000_000:
+                return False
+            with open(path, "rb") as f:
+                head = f.read(4096)
+            return b'"pyengine_input"' in head
+        except OSError:
+            return False
+
+    def input_assets(self):
+        """Input binding JSON files in the project that include_assets does not cover."""
+        if not self.config.get("include_input_files", True):
+            return []
+        covered = [(self.project_path / a).resolve() for a in self.config.get("include_assets", [])]
+        found = []
+        for folder, dirs, files in os.walk(self.project_path):
+            here = Path(folder)
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in self._UI_SKIP_DIRS and not d.startswith(".")
+                and not d.endswith((".egg-info", ".dist", ".build"))
+                and not (here / d / "pyvenv.cfg").exists()
+                and (here / d).resolve() not in covered
+            )
+            for name in sorted(files):
+                if name.lower().endswith(".json"):
+                    path = (here / name).resolve()
+                    if path not in covered and self._is_input_file(path):
+                        found.append(path.relative_to(self.project_path).as_posix())
+        return found
+
     def build(self, onefile: bool = False, debug: bool = False) -> bool:
         """Build the project executable.
         
@@ -217,6 +256,11 @@ class BuildSystem:
             dest = os.path.dirname(rel) or "."
             args.extend(["--add-data", f"{rel}{os.pathsep}{dest}"])
         args.extend(["--hidden-import", "engine.ui.html"])
+        # Input binding files
+        for rel in self.input_assets():
+            dest = os.path.dirname(rel) or "."
+            args.extend(["--add-data", f"{rel}{os.pathsep}{dest}"])
+        args.extend(["--hidden-import", "engine.input.presets", "--hidden-import", "engine.events"])
         
         # Exclude modules
         for module in self.config.get("exclude_modules", []):
@@ -317,7 +361,7 @@ class BuildSystem:
                 args.extend(["--include-data-files", f"{asset}={asset}"])
 
         # HTML/CSS UI files kept outside the asset folders
-        for rel in self.ui_assets():
+        for rel in self.ui_assets() + self.input_assets():
             args.append(f"--include-data-files={rel}={rel}")
         
         print(f"Running: {' '.join(args)}")

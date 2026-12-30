@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional
 
 from engine.component import Component, InspectorField
 from engine.component_registry import register_component
+from engine.events import listening as _listening, emit_from as _emit
 
 
 @register_component
@@ -45,8 +46,15 @@ class Interactable(Component):
     def use(self, user: Any) -> None:
         if not self.can_use(user):
             return
+        if _listening and ("before_interact" in _listening or "*" in _listening):
+            if _emit(self, "before_interact", target=self.game_object, interactable=self,
+                     user=user).cancelled:
+                return
         if self.on_use is not None:
             self.on_use(self, user)
+        if _listening and ("interact" in _listening or "*" in _listening):
+            _emit(self, "interact", target=self.game_object, interactable=self, user=user,
+                  scene=getattr(user, "scene", None))
 
     def on_focus(self, user: Any) -> None:
         self._focused = True

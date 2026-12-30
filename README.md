@@ -33,6 +33,7 @@ python -m pytest tests/ -q
 | **Scripts** | Unity-like lifecycle: `awake` / `start` / `fixed_update` / `update` / `late_update` (empty hooks are **not** called) |
 | **Physics** | Colliders, rigidbodies, friction/bounce materials, continuous collision, raycasts, collider groups |
 | **Shooter** | Hitscan + projectile weapons, health/damage, magazines, recoil, splash, first-person `Shooter` |
+| **Input & events** | Named input actions with rebinding and gamepad support; scoped gameplay event bus |
 | **Animation** | Keyframes, clips, Animator state machine (parameters & transitions), skeletal animation from glTF / GLB |
 | **Particles** | Pooled emitters, shapes (sphere/cone/box), lifetime curves, bursts |
 | **UI** | Labels, buttons, checkboxes, sliders, progress bars, panels (`scene.canvas`); HTML/CSS UI with live game-stat binding, CSS transitions and animations |
@@ -294,6 +295,7 @@ Runnable demos in `examples/`:
 | `example_animation.py` | Animator state machine |
 | `example_skeletal_fps.py` | Skinned characters in a first-person range |
 | `example_html_ui.py` | Animated HTML/CSS HUD, stats screen and pause menu (markup in `examples/html_ui/`) |
+| `example_input_events.py` | Input actions, live rebinding and gameplay events |
 | `example_2d_game.py` / `example_2d_ui.py` / `example_2d_shaders.py` | 2D stack |
 | `example_audio.py` | Audio |
 | `example_scriptable_object.py` / `example_serialization.py` | Data & save/load |
@@ -558,6 +560,97 @@ Input.set_cursor(visible=False, locked=True)
 Input.set_cursor(visible=True, locked=False)
 ```
 
+### Input actions
+
+Ask for named actions instead of keys. Bindings cover keyboard, mouse, wheel and gamepads, and players can rebind them. See `examples/example_input_events.py` and the full **[Input actions guide](docs/input-actions.md)**.
+
+```python
+from engine.input import actions
+from engine.d3.weapon import create_shooter
+
+actions.use_preset("fps")            # or "generic", "topdown"
+
+if actions.just_pressed("jump"):     # also pressed(), just_released(), value()
+    print("jump")
+x, y = actions.vector("move")        # x right, y forward/up
+actions.on("interact", lambda: print("open door"))   # phases: pressed, released, held, changed
+
+# Let the built-in components read actions themselves
+player = create_shooter(use_actions=True)
+# or: controller.enable_actions(); shooter.enable_actions()
+```
+
+`use_actions` is off by default, so code that calls `set_move_input()` or `shooter.fire()` keeps working. You can also tick it in the inspector. The `fps` preset has `move`, `look`, `jump`, `sprint`, `crouch`, `interact`, `fire`, `aim`, `reload`, `next_weapon`, `prev_weapon`, `weapon_1`–`weapon_5`, `scoreboard` and `pause`. See [Presets](docs/input-actions.md#presets) for every binding.
+
+**Add, change or disable actions** after loading a preset:
+
+```python
+from engine.input import actions
+
+actions.use_preset("fps")
+actions.add("dash", ["q", "pad:lb"])                       # button
+actions.add("lean", {"negative": "z", "positive": "x"})    # axis
+actions.add("steer", ["wasd", {"input": "pad:left_stick", "deadzone": 0.2}])  # vector
+actions["look"].sensitivity = 1.5
+actions["crouch"].enabled = False    # switch one action off
+actions.unbind("aim")                # remove its bindings
+```
+
+`actions.disable()` takes a context name such as `"gameplay"`, not an action. The same kind of changes work in a JSON file loaded with `actions.load("input.json")`. `null` removes an action. An `input.json` in the project root loads automatically when a component enables actions and none are loaded.
+
+```json
+{"preset": "fps", "actions": {"dash": ["q", "pad:lb"], "crouch": null, "look": {"invert_y": true}}}
+```
+
+To change controls for one character, use `enable_actions(mapping={"fire": "primary"})` or override `apply_actions(actions)` in a subclass. See [Changing or disabling preset actions](docs/input-actions.md#changing-or-disabling-preset-actions).
+
+Control names look like `w`, `space`, `shift`, `mouse:left`, `mouse:delta`, `wheel:up`, `pad:a`, `pad:rt`, `pad:left_stick` and `wasd`. See [Binding syntax](docs/input-actions.md#binding-syntax) and [JSON files](docs/input-actions.md#json-files).
+
+**Contexts.** The presets have `gameplay` and a disabled `menu` context that blocks everything below it. `actions.enable("menu")`, `disable`, `switch`, `push` and `pop` change them. While a modal HTML document is open, gameplay actions are silent. See [Contexts](docs/input-actions.md#contexts).
+
+**Rebinding.**
+
+```python
+from engine.input import actions
+
+actions.use_preset("fps")
+actions.rebind("move", "i", part="up")       # on_conflict: allow, reject, swap, unbind
+actions.display("jump")                      # "Space", for prompts
+actions.save("user_bindings.json", overrides_only=True)
+actions.load("user_bindings.json")
+actions.listen_rebind("jump", lambda r: print(r.control, r.conflicts), on_conflict="swap")
+```
+
+See [Rebinding and saving](docs/input-actions.md#rebinding-and-saving), and [Custom processing, simulation and local multiplayer](docs/input-actions.md#custom-processing-simulation-and-local-multiplayer) for `processor`, `override()`, `simulate()` and extra `InputMap`s.
+
+### Gameplay events
+
+Systems announce what happened and other code reacts without direct references. See the full **[Gameplay events guide](docs/gameplay-events.md)**.
+
+```python
+from engine.events import events, GameEvent
+
+events.on(GameEvent.DEATH, lambda e: print(e.target.name, "died"))
+events.once("door_opened", lambda e: print("door", e.door))
+sub = events.on("hit", lambda e: print("sparks at", e.point), priority=10, where=lambda e: e.damage > 0)
+sub.unsubscribe()
+
+events.emit("door_opened", door="north")
+events.queue("wave_done", wave=3)            # delivered later this frame
+
+@events.intercept("damage")                  # same as events.on("before_damage", ...)
+def armor(e):
+    e.amount *= 0.5                          # or e.cancel()
+```
+
+**Scopes.** `game_object.events` hears events about one object, `scene.events` hears a whole scene, and `events` hears everything. Events travel from object to scene to global, highest priority first.
+
+**Per-enemy reactions.** Route by `e.target.tag` in one listener, filter with `where=`, or give each enemy a script that calls `self.listen("death", self.on_death, local=True)`. `e.killer` is the object that made the kill. See [Different reactions per enemy type](docs/gameplay-events.md#different-reactions-per-enemy-type).
+
+**Built-in events.** `damage`, `death`, `heal`, `revive`, `fire`, `reload`, `reload_complete`, `weapon_switch`, `hit`, `explosion`, `interact`, `focus`, `pickup`, `drop`, `jump` and `land`. The `before_` versions of `damage`, `fire`, `reload`, `weapon_switch`, `jump`, `interact` and `pickup` can be changed or cancelled. See [Built-in events](docs/gameplay-events.md#built-in-events) for every field. Existing callbacks such as `on_damaged` still run, and events nobody listens to cost almost nothing.
+
+**Cleanup.** Bound methods of a component, object or scene are unsubscribed when that object is destroyed, the component is removed or `scene.unload()` is called. Pass `owner=self` for lambdas. Inside a script, `self.listen()` does this for you and `self.emit_event()` sends an event about the script's object. See [Cleanup](docs/gameplay-events.md#cleanup) and [Errors and debugging](docs/gameplay-events.md#errors-and-debugging).
+
 ### Primitives & color
 
 ```python
@@ -611,6 +704,8 @@ python bench_cython.py
 | `Time` | `delta_time`, fixed step, hitch clamp |
 | `Tag` | Named tags for queries |
 | `Resources` | Mesh / texture loading |
+| `actions` / `InputMap` | Named input actions and rebinding |
+| `events` / `EventBus` | Gameplay event bus |
 | `Prefab` | Reusable object templates |
 | `ScriptableObject` | Data assets (`.asset`) |
 
@@ -644,7 +739,7 @@ Version: `from engine import __version__` (also `engine.version`).
 engine/
   version.py, log.py, window_base.py, cli.py, build.py
   component.py, component_registry.py, gameobject.py, transform.py
-  scene.py, resources.py, scriptable_object.py, drawing.py, audio.py
+  events.py, scene.py, resources.py, scriptable_object.py, drawing.py, audio.py
   d2/                 # Window2D, Scene2D, sprites, 2D physics
   d3/                 # Window3D, Scene3D, Object3D, lights, particles, 3D physics
     shaders/          # default pipeline GLSL (.vert / .frag)
@@ -655,11 +750,12 @@ engine/
   ui/                 # canvas widgets
     html/             # HTML/CSS UI, stat binding, CSS animations
   editor/             # PySide6 editor + mixins/ (play, inspector, prefab, …)
-  input/              # Input, Keys
+  input/              # Input, Keys, input actions, gamepads
   types/              # Vector2/3, Color, Quaternion
   cython/             # accelerated .pyx modules (generated .c gitignored)
 examples/             # demos
   html_ui/            # markup and styles for example_html_ui.py
+  input_events/       # bindings and markup for example_input_events.py
 tests/                # pytest suite (+ optional window tests)
 example/              # sample assets (meshes, glTF)
 bench_cython.py
@@ -677,7 +773,7 @@ pyengine build --onefile
 pyengine build --backend nuitka
 ```
 
-Uses project `pyproject.toml` `[tool.pyengine.build]` when present. `.html` and `.css` files outside `include_assets` are bundled automatically (set `include_ui_files = false` to disable). Prefer testing the build on a machine without your toolchain installed.
+Uses project `pyproject.toml` `[tool.pyengine.build]` when present. `.html` and `.css` files outside `include_assets` are bundled automatically (set `include_ui_files = false` to disable). So are input binding files such as `input.json`, `*.input.json` and any file saved by `actions.save()` (`include_input_files = false`). Prefer testing the build on a machine without your toolchain installed.
 
 ---
 

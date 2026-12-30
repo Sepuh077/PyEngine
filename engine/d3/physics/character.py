@@ -15,6 +15,7 @@ import numpy as np
 
 from engine.component import InspectorField, Script, Time
 from engine.component_registry import register_component
+from engine.events import listening as _listening, emit_from as _emit
 from engine.d3.physics.collider import CapsuleCollider3D, Collider3D
 from engine.d3.physics.raycast import Ray, RaycastHit, raycast
 from engine.d3.physics.rigidbody import Rigidbody3D
@@ -151,6 +152,17 @@ class CharacterController3D(Script):
         tooltip="Walk-speed multiplier while touching a high-friction / contact_slow surface",
     )
 
+    use_actions = InspectorField(
+        bool, default=False,
+        tooltip="Move, look, jump and interact from input actions automatically",
+    )
+    look_sensitivity = InspectorField(
+        float, default=1.0, min_value=0.05, max_value=10.0,
+        tooltip="Multiplier for the 'look' input action",
+    )
+    _air_time = 0.0
+    _fall_speed = 0.0
+
     def __init__(
         self,
         walk_speed: float = 10.0,
@@ -184,6 +196,49 @@ class CharacterController3D(Script):
         self._speed_scale = 1.0
 
     # -- input --------------------------------------------------------------
+
+    def enable_actions(self, actions=None, mapping=None):
+        """Drive this controller from input actions. Returns the input map used.
+
+        *mapping* renames actions, e.g. {"interact": "use"}.
+        """
+        import importlib
+        _actions = importlib.import_module("engine.input.actions")
+        return _actions.attach(self, actions, mapping)
+
+    def disable_actions(self) -> None:
+        import importlib
+        _actions = importlib.import_module("engine.input.actions")
+        self.use_actions = False
+        _actions.detach(self)
+        self.set_move_input(0.0, 0.0)
+
+    def apply_actions(self, actions) -> None:
+        """Apply one frame of input actions. Override to change the controls."""
+        from engine.input.actions import mapping_for
+        names = mapping_for(self)
+
+        def act(name):
+            return actions.find(names.get(name, name)) if names else actions.find(name)
+
+        move, sprint = act("move"), act("sprint")
+        x, y = move.vector if move is not None else (0.0, 0.0)
+        self.set_move_input(x, y, sprint=bool(sprint is not None and sprint.pressed))
+        look = act("look")
+        if look is not None:
+            lx, ly = look.vector
+            if lx or ly:
+                k = float(self.look_sensitivity)
+                self.add_look(-lx * k, ly * k)
+        a = act("crouch")
+        if a is not None:
+            self.set_crouch(a.pressed)
+        a = act("jump")
+        if a is not None and a.just_pressed:
+            self.jump()
+        a = act("interact")
+        if a is not None and a.just_pressed:
+            self.use()
 
     def set_move_input(self, x: float, z: float, sprint: bool = False) -> None:
         """Strafe *x* (right +) and planar forward *z*. Values typically -1..1."""
@@ -236,6 +291,9 @@ class CharacterController3D(Script):
         go = getattr(target, "game_object", None)
         if go is None or self._held is not None:
             return False
+        if _listening and ("before_pickup" in _listening or "*" in _listening):
+            if _emit(go, "before_pickup", target=go, interactable=target, user=self).cancelled:
+                return False
         from engine.d3.physics.rigidbody import Rigidbody3D
         rb = go.get_component(Rigidbody3D)
         self._held_was_kinematic = bool(rb.is_kinematic) if rb is not None else False
@@ -246,6 +304,8 @@ class CharacterController3D(Script):
             rb.angular_velocity = Vector3.zero()
             rb.wake()
         self._held = go
+        if _listening and ("pickup" in _listening or "*" in _listening):
+            _emit(go, "pickup", target=go, interactable=target, user=self)
         return True
 
     def drop(self, throw: bool = True) -> None:
@@ -253,6 +313,8 @@ class CharacterController3D(Script):
         self._held = None
         if go is None:
             return
+        if _listening and ("drop" in _listening or "*" in _listening):
+            _emit(go, "drop", target=go, user=self, thrown=bool(throw))
         from engine.d3.physics.rigidbody import Rigidbody3D
         rb = go.get_component(Rigidbody3D)
         if rb is None:
@@ -290,11 +352,19 @@ class CharacterController3D(Script):
 
     @property
     def prompt_text(self) -> str:
+        if self._held is None and self._focus is None:
+            return ""
+        key = "E"
+        if self.use_actions:
+            from engine.input.actions import map_for, mapping_for
+            m = map_for(self)
+            if m is not None:
+                key = m.display(mapping_for(self).get("interact", "interact"))
         if self._held is not None:
-            return "[E]  Drop"
+            return f"[{key}]  Drop"
         if self._focus is not None:
             label = getattr(self._focus, "prompt", None) or "Use"
-            return f"[E]  {label}"
+            return f"[{key}]  {label}"
         return ""
 
     def eye_position(self) -> np.ndarray:
@@ -732,6 +802,9 @@ class CharacterController3D(Script):
         self._focus = found
         if found is not None:
             found.on_focus(self)
+        if _listening and ("focus" in _listening or "*" in _listening):
+            _emit(self, "focus", target=getattr(found, "game_object", None), interactable=found,
+                  previous=prev, user=self)
 
     def _update_held(self) -> None:
         go = self._held
@@ -785,6 +858,15 @@ class CharacterController3D(Script):
         rising = float(vel[1]) > 0.35 or self._air_lock > 0.0
         hit = None if rising else self._probe_ground(colliders)
         self._grounded = hit is not None
+        if _listening:
+            if hit is None:
+                self._air_time += dt
+                self._fall_speed = max(self._fall_speed, -float(vel[1]))
+            else:
+                if self._air_time > 0.1 and _listening and ("land" in _listening or "*" in _listening):
+                    _emit(self, "land", target=go, controller=self, speed=self._fall_speed,
+                          air_time=self._air_time, point=hit.point)
+                self._air_time = self._fall_speed = 0.0
         if hit is not None:
             self._ground_normal = _as3(hit.normal)
             self._ground_point = _as3(hit.point)
@@ -818,11 +900,18 @@ class CharacterController3D(Script):
             vel[0], vel[2] = horiz[0], horiz[2]
 
         can_jump = (self._grounded or self._coyote > 0.0) and self._air_lock <= 0.0
+        jump_override = None
+        if self._jump_buf > 0.0 and can_jump and _listening and ("before_jump" in _listening or "*" in _listening):
+            e = _emit(self, "before_jump", target=go, controller=self, speed=float(self.jump_speed))
+            if e.cancelled:
+                self._jump_buf = 0.0
+            else:
+                jump_override = float(e.speed)
         if self._jump_buf > 0.0 and can_jump:
             if self.is_crouching and self._can_stand(colliders):
                 self._want_crouch = False
                 self._apply_crouch(1.0, colliders)
-            jump = float(self.jump_speed)
+            jump = float(self.jump_speed) if jump_override is None else jump_override
             if self.is_crouching:
                 jump *= 0.55
             vel[1] = jump
@@ -831,6 +920,8 @@ class CharacterController3D(Script):
             self._grounded = False
             self._was_grounded = False
             self._air_lock = 0.14
+            if _listening and ("jump" in _listening or "*" in _listening):
+                _emit(self, "jump", target=go, controller=self, speed=jump)
 
         # Expire the press buffer after the jump attempt so a large dt cannot
         # wipe the press before it is applied.
@@ -850,6 +941,9 @@ class CharacterController3D(Script):
     def late_update(self) -> None:
         if self.game_object is None:
             return
+        if self.use_actions:
+            from engine.input.actions import ensure_attached
+            ensure_attached(self)
         self._update_focus(())
         self._update_held()
         cam = self._camera

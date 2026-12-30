@@ -235,6 +235,9 @@ class PlayModeMixin:
         from engine.input import Input
         self._ensure_play_cursor_state()
         Input.reset_cursor()
+        from engine.input.actions import reset as _reset_actions
+        _reset_actions()
+        Input._update_frame_start()
         Input._mouse_buttons.clear()
         Input._mouse_down_this_frame.clear()
         Input._mouse_up_this_frame.clear()
@@ -278,6 +281,10 @@ class PlayModeMixin:
         self._play_warp_target = None
         self._restore_editor_cursor()
         Input.reset_cursor()
+        from engine import events as _events
+        from engine.input.actions import reset as _reset_actions
+        _events.reset()
+        _reset_actions()
 
     def _restore_editor_cursor(self) -> None:
         viewport = getattr(self, "_viewport", None)

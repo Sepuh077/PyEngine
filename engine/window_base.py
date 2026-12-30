@@ -26,6 +26,9 @@ from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 from engine.gameobject import GameObject
 from engine.types import Color, ColorType
 from engine.input import Input
+from engine import events as _events
+from importlib import import_module as _import_module
+_input_actions = _import_module("engine.input.actions")
 from engine.component import Script, Time
 
 # Cython-accelerated game loop (falls back to pure-Python iteration).
@@ -673,6 +676,8 @@ class WindowBase:
                 dx, dy = event.rel
                 Input._mouse_position = (x, y)
                 Input._mouse_delta = (dx, dy)
+                tx, ty = Input._mouse_delta_total or (0, 0)
+                Input._mouse_delta_total = (tx + dx, ty + dy)
                 if self._current_scene:
                     self._current_scene.on_mouse_motion(x, y, dx, dy)
                 self.on_mouse_motion(x, y, dx, dy)
@@ -738,6 +743,7 @@ class WindowBase:
         self._handle_events()
 
         if simulate:
+            actions_ran = _input_actions.frame(self._delta_time, self._current_scene)
             if self._current_scene:
                 self._current_scene.on_update()
             self.on_update()
@@ -824,9 +830,14 @@ class WindowBase:
 
             # Scene-level LateUpdate: runs after every script LateUpdate, so
             # camera-attached objects see the camera of this frame.
+            if _events._queue:
+                _events.flush()
             late_hook = getattr(self._current_scene, 'on_late_update', None)
             if late_hook is not None:
                 late_hook()
+            if actions_ran and not getattr(self, "_use_pygame_events", True):
+                # Hosts such as the editor never clear per-frame input themselves.
+                Input._update_frame_start()
 
         self._render()
         ctrl = getattr(self, "_gc_controller", None)
@@ -962,6 +973,8 @@ class WindowBase:
             ctrl.restore()
 
     def _cleanup(self):
+        if getattr(self, "_current_scene", None) is not None:
+            _events.unload_scene(self._current_scene)
         ctrl = getattr(self, "_gc_controller", None)
         if ctrl is not None:
             ctrl.restore()

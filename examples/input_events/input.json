@@ -1,0 +1,26 @@
+{
+  "pyengine_input": 1,
+  "preset": "fps",
+  "actions": {
+    "boost": {
+      "type": "button",
+      "label": "Damage boost",
+      "bindings": [
+        "f",
+        "pad:dpad_up"
+      ]
+    },
+    "hurt": {
+      "type": "button",
+      "label": "Take damage",
+      "bindings": [
+        "h",
+        "pad:dpad_down"
+      ]
+    },
+    "aim": null,
+    "weapon_4": null,
+    "weapon_5": null,
+    "scoreboard": null
+  }
+}

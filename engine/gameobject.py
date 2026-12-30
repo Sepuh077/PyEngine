@@ -97,6 +97,12 @@ class GameObject:
         return self._scene
     
     @property
+    def events(self):
+        """Event bus scoped to this object; events bubble to the scene and global bus."""
+        from engine.events import bus_for
+        return bus_for(self)
+
+    @property
     def render_layer(self):
         """Get the render layer for this object (used for selective camera rendering)."""
         return self._render_layer
@@ -338,6 +344,9 @@ class GameObject:
         except Exception:
             from engine.log import get_logger
             get_logger("gameobject").exception("on_detach failed on %r", component)
+        from engine import events as _ev
+        if _ev._owned or _ev._active_hooks:
+            _ev.release(component)
         component.game_object = None
         self._refresh_updatable_registration()
         scene = getattr(self, '_scene', None)

@@ -1647,7 +1647,17 @@ class EditorWindow(
         if qt_key >= QtCore.Qt.Key.Key_A and qt_key <= QtCore.Qt.Key.Key_Z:
             return pygame.K_a + (qt_key - QtCore.Qt.Key.Key_A)
         
-        return mapping.get(qt_key)
+            key = mapping.get(qt_key)
+        if key is None:
+            K = QtCore.Qt.Key
+            if K.Key_0 <= qt_key <= K.Key_9:
+                return pygame.K_0 + (qt_key - K.Key_0)
+            if K.Key_F1 <= qt_key <= K.Key_F12:
+                return pygame.K_F1 + (qt_key - K.Key_F1)
+            key = {K.Key_Return: pygame.K_RETURN, K.Key_Enter: pygame.K_RETURN,
+                   K.Key_Tab: pygame.K_TAB, K.Key_Backspace: pygame.K_BACKSPACE,
+                   K.Key_Delete: pygame.K_DELETE}.get(qt_key)
+        return key
 
     def _on_wheel_scrolled(self, event: QtGui.QWheelEvent) -> None:
         """Handle mouse wheel for zooming."""
@@ -1655,6 +1665,16 @@ class EditorWindow(
             return
 
         delta = event.angleDelta().y()
+        if getattr(self, "_playing", False) and not getattr(self, "_paused", False) and delta:
+            from engine.input import actions as _actions
+            if _actions.contexts:
+                step = 1 if delta > 0 else -1
+                canvas = getattr(self._scene, "_canvas", None)
+                if canvas is not None and getattr(canvas, "html_documents", None) and canvas.html_event("wheel", 0, 0):
+                    from engine.input.actions import capture_ui_wheel
+                    capture_ui_wheel(step)
+                else:
+                    Input._mouse_scroll = (0, step)
         zoom_factor = 1.1 if delta > 0 else 0.9
 
         if self._is_using_2d_navigation():
