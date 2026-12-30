@@ -314,3 +314,59 @@ def test_look_vectors_are_orthonormal():
     assert abs(float(np.linalg.norm(f)) - 1.0) < 1e-5
     assert abs(float(np.dot(r, pf))) < 1e-5
     assert abs(float(r[1])) < 1e-8
+
+
+def _fall_speed(wall, speed_into_wall=0.0, push=True):
+    """Vertical speed of a character after falling 0.5 s, optionally against a wall."""
+    from engine.d3.window import Window3D
+
+    class _Headless(Window3D):
+        def __init__(self):
+            self.objects = []
+            self._current_scene = None
+
+        def _active_objects(self):
+            return self.objects
+
+    scene = Scene3D()
+    if wall:
+        block = create_cube(1.0, position=(0, 5, -1.0))
+        block.transform.scale_xyz = (10, 20, 1)
+        block.add_component(Rigidbody3D(is_static=True, use_gravity=False))
+        block.add_component(BoxCollider3D())
+        scene.add_object(block)
+    player = create_character(position=(0, 10, 0.0 if speed_into_wall == 0 else 0.6))
+    scene.add_object(player)
+    ctrl = player.get_component(CharacterController3D)
+    rb = player.get_component(Rigidbody3D)
+    win = _Headless()
+    win.objects = scene.objects
+    win._current_scene = scene
+    ctrl.set_look(0.0, 0.0)
+    ctrl.set_move_input(0.0, 1.0 if push else 0.0)
+    rb.velocity = Vector3(0, 0, -speed_into_wall)
+    Time.delta_time = 1.0 / 60.0
+    for _ in range(30):
+        ctrl.fixed_update()
+        rb.update()
+        win._process_collisions()
+    if wall:
+        assert float(player.transform.position.z) < 0.0, "character never reached the wall"
+    return -float(rb.velocity.y)
+
+
+def test_wall_contact_does_not_slow_falling():
+    free = _fall_speed(False)
+    assert free > 4.0
+    assert abs(_fall_speed(True) - free) < 0.05
+    assert abs(_fall_speed(True, speed_into_wall=8.0) - free) < 0.05
+
+
+def test_character_contacts_are_frictionless():
+    from engine.d3.physics.types import PhysicsMaterialCombine
+
+    col = create_character(position=(0, 1, 0)).get_component(CapsuleCollider3D)
+    wall = BoxCollider3D()
+    for attr in ("static_friction", "dynamic_friction"):
+        assert PhysicsMaterialCombine.combine(
+            getattr(col, attr), getattr(wall, attr), col.friction_combine, wall.friction_combine) == 0.0

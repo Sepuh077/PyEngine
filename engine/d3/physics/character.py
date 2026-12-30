@@ -19,7 +19,7 @@ from engine.events import listening as _listening, emit_from as _emit
 from engine.d3.physics.collider import CapsuleCollider3D, Collider3D
 from engine.d3.physics.raycast import Ray, RaycastHit, raycast
 from engine.d3.physics.rigidbody import Rigidbody3D
-from engine.d3.physics.types import CollisionMode
+from engine.d3.physics.types import CollisionMode, PhysicsMaterialCombine
 from engine.types import Vector3
 
 
@@ -438,6 +438,10 @@ class CharacterController3D(Script):
         col.bounciness = 0.0
         col.static_friction = 0.0
         col.dynamic_friction = 0.0
+        # The default AVERAGE combine would keep half of the wall's friction, which
+        # brakes the character while it jumps or falls against a wall. MINIMUM keeps
+        # contacts frictionless; sticky surfaces still slow walking via sticky_friction.
+        col.friction_combine = PhysicsMaterialCombine.MINIMUM
         col.collision_mode = CollisionMode.CONTINUOUS
 
     def _half_height(self) -> float:
