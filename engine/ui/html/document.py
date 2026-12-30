@@ -1,5 +1,6 @@
 """HtmlDocument: an in-game UI described with HTML and CSS."""
 from __future__ import annotations
+from engine import errors as _err
 
 import os
 import re
@@ -61,6 +62,17 @@ def resolve_path(path, base=None) -> Optional[str]:
         if os.path.isfile(cand):
             return os.path.abspath(cand)
     return None
+
+
+def _missing(path, base=None) -> str:
+    path = str(path)
+    if path.startswith("engine:"):
+        places = [os.path.join(_ENGINE_ASSETS, path[7:].lstrip("/"))]
+    elif os.path.isabs(path):
+        places = [path]
+    else:
+        places = [os.path.abspath(os.path.join(r, path)) for r in ([base] if base else []) + _search_roots()]
+    return "." + _err.file_hint(path, places)
 
 
 def _read(path) -> str:
@@ -161,13 +173,13 @@ class HtmlDocument:
         """Load an .html file. css may be an extra stylesheet path."""
         found = resolve_path(path, kw.get("base_dir"))
         if found is None:
-            raise FileNotFoundError(f"HTML UI file not found: {path}")
+            raise FileNotFoundError(f"HTML UI file not found: {path}" + _missing(path, kw.get("base_dir")))
         kw.setdefault("base_dir", os.path.dirname(found))
         extra = None
         if css is not None:
             cpath = resolve_path(css, kw["base_dir"]) if "{" not in str(css) else None
             if cpath is None and "{" not in str(css):
-                raise FileNotFoundError(f"CSS file not found: {css}")
+                raise FileNotFoundError(f"CSS file not found: {css}" + _missing(css, kw["base_dir"]))
             extra = _read(cpath) if cpath else css
         doc = cls(_read(found), extra, **kw)
         doc.source = found
@@ -214,7 +226,7 @@ class HtmlDocument:
                 if "stylesheet" in el.attrs.get("rel", "stylesheet").lower() and el.attrs.get("href"):
                     p = resolve_path(el.attrs["href"], self.base_dir)
                     if p is None:
-                        warn_once(f"stylesheet not found: {el.attrs['href']}")
+                        warn_once(f"stylesheet not found: {el.attrs['href']}" + _missing(el.attrs['href'], self.base_dir))
                     else:
                         self._extra_css.append(_read(p))
                 el.parent._nodes.remove(el)
@@ -278,8 +290,25 @@ class HtmlDocument:
     def __getitem__(self, selector: str) -> Element:
         el = self.query(selector)
         if el is None:
-            raise KeyError(selector)
+            raise _err.LookupMessage(self._no_match(selector))
         return el
+
+    def _no_match(self, selector) -> str:
+        ids, classes = [], []
+        for e in self.root.iter():
+            i = getattr(e, "id", "")
+            if i and "#" + i not in ids:
+                ids.append("#" + i)
+            for c in getattr(e, "_classes", ()):
+                if "." + c not in classes:
+                    classes.append("." + c)
+        known = ids + classes
+        sel = str(selector)
+        if "#" + sel in ids:
+            return f"no element matches '{sel}'. Did you mean '#{sel}'?"
+        if "." + sel in classes:
+            return f"no element matches '{sel}'. Did you mean '.{sel}'?"
+        return f"no element matches '{sel}'." + _err.hint(sel, known, "Selectors in this document", 25)
 
     def create(self, tag: str, text: str = "", **attrs) -> Element:
         el = Element(tag, {k.rstrip("_").replace("_", "-"): str(v) for k, v in attrs.items()})
@@ -302,7 +331,7 @@ class HtmlDocument:
             callback, event = event, "click"
         els = self.query_all(selector_or_event)
         if not els:
-            warn_once(f"no element matches '{selector_or_event}'")
+            warn_once(self._no_match(selector_or_event))
         for el in els:
             el.on(event, callback)
         return self
@@ -370,7 +399,7 @@ class HtmlDocument:
         surf = None
         p = resolve_path(src, self.base_dir)
         if p is None:
-            warn_once(f"image not found: {src}")
+            warn_once(f"image not found: {src}" + _missing(src, self.base_dir))
         else:
             try:
                 surf = _to_alpha(pygame.image.load(p))
@@ -559,7 +588,8 @@ class HtmlDocument:
         def run(event):
             fn = self.handlers.get(name)
             if fn is None:
-                warn_once(f"no handler registered for '{name}'")
+                warn_once(f"no handler registered for '{name}'." + _err.hint(name, sorted(self.handlers), "Registered handlers", 20)
+                          + " Register it with ui.bind_handlers({...}).")
                 return
             call_handler(fn, event)
         return run

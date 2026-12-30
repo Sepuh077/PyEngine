@@ -80,6 +80,11 @@ def test_startproject_creates_project_venv_by_default(tmp_path, fake_venv, capsy
     project = cli.create_project("Game", target_dir=tmp_path, **kwargs)
     assert fake_venv == [project]
     assert (project / ".venv").is_dir()
+    agents = (project / "AGENTS.md").read_text(encoding="utf-8")
+    assert "AGENTS.md for Game" in agents
+    assert ("Scene2D" in agents) == bool(kwargs.get("use_2d"))
+    assert ("fps_player.py" in agents) == bool(kwargs.get("fps"))
+    assert (project / "PYENGINE_API.md").is_file()
     assert not (project / ".vscode" / "settings.json").exists()
     out = capsys.readouterr().out
     assert "source .venv/bin/activate" in out

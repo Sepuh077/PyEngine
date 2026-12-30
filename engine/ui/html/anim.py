@@ -602,7 +602,8 @@ class Animator:
                 frames = self.keyframes.get(name)
                 if frames is None:
                     if name != "none":
-                        C.warn_once(f"@keyframes '{name}' not found")
+                        from engine.errors import hint
+                        C.warn_once(f"@keyframes '{name}' not found." + hint(name, sorted(self.keyframes), "Defined"))
                     continue
                 a = next((o for o in old if o.name == name), None)
                 if a is None:

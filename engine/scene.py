@@ -2,6 +2,7 @@
 Scene - Base scene class shared by both 2D and 3D engines.
 Provides object management, lifecycle, input handling, and UI canvas.
 """
+from engine import errors as _err
 from typing import List, Optional, Tuple, Union, Callable, TYPE_CHECKING
 import json
 import threading
@@ -419,6 +420,10 @@ class Scene:
 
         Returns the *same* GameObject so callers can keep a reference.
         """
+        from engine.component import Component
+        if obj is None or isinstance(obj, (Component, type)) or type(obj).__name__ == "Prefab":
+            raise TypeError(f"scene.instantiate() needs a GameObject, got {type(obj).__name__}. "
+                            "For prefabs use prefab.instantiate(scene).")
         self._deferred_add.append((obj, kwargs))
         return obj
 
@@ -428,6 +433,10 @@ class Scene:
         Like ``instantiate``, this avoids mutating the objects list while the
         frame is in progress.  Actual removal happens in :meth:`_flush_deferred`.
         """
+        from engine.component import Component
+        if isinstance(obj, (str, Component)):
+            raise TypeError(f"scene.destroy() needs a GameObject, got {type(obj).__name__}. "
+                            "Inside a script use self.scene.destroy(self.game_object).")
         self._deferred_destroy.append(obj)
 
     def _flush_deferred(self) -> None:
@@ -473,6 +482,14 @@ class Scene:
 
     def get_objects_by_name(self, name: str) -> List[GameObject]:
         return [o for o in self.objects if o.name == name]
+
+    def require_object(self, name: str) -> GameObject:
+        """The first object called *name*, or LookupError listing the names present."""
+        for o in self.objects:
+            if o.name == name:
+                return o
+        names = list(dict.fromkeys(o.name for o in self.objects))
+        raise LookupError(f"No object named '{name}' in the scene." + _err.hint(name, names, "Objects"))
 
     def get_objects_by_tag(self, tag: str) -> List[GameObject]:
         return [o for o in self.objects if o.tag == tag]
@@ -643,6 +660,15 @@ class Scene:
         self._late_updatables_set = set(self._late_updatables)
 
 
+def _read_scene_file(path):
+    import json
+    with _err.open_hinted(path, "Scene file", (".scene", ".json"), encoding="utf-8") as handle:
+        try:
+            return json.load(handle)
+        except json.JSONDecodeError as exc:
+            raise json.JSONDecodeError(f"Scene file {path} is not valid JSON: {exc.msg}", exc.doc, exc.pos) from None
+
+
 class SceneManager:
     """
     Manages scene loading with both synchronous and asynchronous options.
@@ -666,9 +692,7 @@ class SceneManager:
 
     @staticmethod
     def load_scene(path: str) -> 'Scene':
-        import json
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
+        data = _read_scene_file(path)
         if data.get("_mode") != "2d":
             from pathlib import Path
             from engine.d3.object3d import set_model_search_roots, _MODEL_SEARCH_ROOTS

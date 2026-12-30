@@ -21,6 +21,7 @@ with owner=...) are removed when that object is destroyed, the component is
 removed or the scene is unloaded.
 """
 from __future__ import annotations
+from engine import errors as _err
 
 import inspect
 import itertools
@@ -103,7 +104,9 @@ class Event:
         try:
             return data[key]
         except KeyError:
-            raise AttributeError(f"event '{self.name}' has no field '{key}'") from None
+            if key.startswith("__"):
+                raise AttributeError(f"event '{self.name}' has no field '{key}'") from None
+            raise AttributeError(f"event '{self.name}' has no field '{key}'." + _err.hint(key, data, "Fields")) from None
 
     def __setattr__(self, key, value):
         if key in Event.__slots__:
@@ -112,7 +115,10 @@ class Event:
             self.data[key] = value
 
     def __getitem__(self, key):
-        return self.data[key]
+        try:
+            return self.data[key]
+        except KeyError:
+            raise _err.LookupMessage(f"event '{self.name}' has no field '{key}'." + _err.hint(key, self.data, "Fields")) from None
 
     def __setitem__(self, key, value):
         self.data[key] = value
@@ -234,6 +240,25 @@ def _sort_key(s):
     return (-s.priority, s._depth, s._seq)
 
 
+_BUILTIN = tuple(v for k, v in vars(GameEvent).items() if k.isupper())
+_CANCELLABLE = tuple(n[len(BEFORE):] for n in _BUILTIN if n.startswith(BEFORE))
+_EVENT_ALIASES = {"killed": "death", "died": "death", "die": "death", "dead": "death",
+                  "shoot": "fire", "fired": "fire", "damaged": "damage",
+                  "healed": "heal", "jumped": "jump",
+                  "landed": "land", "reloaded": "reload_complete"}
+
+
+def _check_event_name(name):
+    if name in _BUILTIN or name == ANY:
+        return
+    alias = _EVENT_ALIASES.get(name.lower())
+    if alias:
+        _err.warn(f"The engine emits no '{name}' event. Did you mean '{alias}'? "
+                  f"Ignore this if your game emits '{name}' itself.", "events")
+    else:
+        _err.typo("Event", name, _BUILTIN, 0.8, "events")
+
+
 class EventBus:
     """A publish/subscribe hub. Create your own for isolated systems."""
 
@@ -262,10 +287,16 @@ class EventBus:
                 return fn
             return deco
         if not isinstance(name, str):
+            if not hasattr(name, "__iter__"):
+                raise TypeError(f"event name must be a string or a list of strings, got {type(name).__name__}. "
+                                "Usage: events.on('death', callback).")
             return [self.subscribe(n, callback, priority=priority, once=once, owner=owner, where=where)
                     for n in name]
         if not callable(callback):
-            raise TypeError("event callback must be callable")
+            raise TypeError(f"event callback must be callable, got {type(callback).__name__} for '{name}'. "
+                            "Pass the function itself, without calling it.")
+        if self._counted:
+            _check_event_name(name)
         if owner is None:
             owner = _infer_owner(callback)
         sub = Subscription(self, name, callback, priority, once, owner, where)
@@ -287,6 +318,11 @@ class EventBus:
 
     def intercept(self, name: str, callback=None, **kw):
         """Listen to the cancellable "before_<name>" phase of an event."""
+        if isinstance(name, str) and self._counted:
+            base = name[len(BEFORE):] if name.startswith(BEFORE) else name
+            if base in _BUILTIN and base not in _CANCELLABLE:
+                _err.warn(f"'{base}' cannot be intercepted. Cancellable events: {_err.listing(_CANCELLABLE)}. "
+                          f"Use events.on('{base}', ...) to observe it.", "events")
         return self.subscribe(name if name.startswith(BEFORE) else BEFORE + name, callback, **kw)
 
     def _remove(self, sub):

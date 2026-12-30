@@ -667,6 +667,9 @@ class Element:
                 self.on(event, fn)
                 return fn
             return deco
+        if event not in _KNOWN_EVENTS:
+            from engine.errors import typo
+            typo("UI event", event, _KNOWN_EVENTS, 0.75, "ui")
         self._handlers.setdefault(event, []).append(callback)
         if self._doc is not None:
             self._doc._hits_dirty = True
@@ -709,6 +712,10 @@ class Element:
 
 _EVENT_ALIAS = {"mouseover": "mouseenter", "mouseout": "mouseleave", "hover": "mouseenter",
                 "pointerdown": "mousedown", "pointerup": "mouseup"}
+
+
+_KNOWN_EVENTS = ("click", "change", "input", "mousedown", "mouseup", "mouseenter", "mouseleave",
+                 "transitionend", "animationend")
 
 
 def _event_name(name: str) -> str:

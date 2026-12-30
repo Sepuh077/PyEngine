@@ -141,7 +141,21 @@ def __getattr__(name):
                 "clear_crosshair_sprite_cache", "angle_to_pixels"):
         from engine.d3 import crosshair as _c
         return getattr(_c, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name.startswith("__"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import sys
+    from engine.errors import attr_hint, missing_attr
+    elsewhere = {n: "engine.d3.physics" for n in ("BoxCollider3D", "SphereCollider3D", "CapsuleCollider3D",
+                                                   "Collider3D", "CollisionMode", "ColliderGroup")}
+    elsewhere.update({n: "engine.input" for n in ("Input", "Keys", "MouseButtons", "actions", "InputMap")})
+    elsewhere.update({n: "engine.types" for n in ("Vector3", "Vector2", "Color", "Quaternion")})
+    elsewhere.update({n: "engine.ui.html" for n in ("Stats", "track_shooter", "HtmlDocument")})
+    elsewhere.update({"events": "engine.events", "GameEvent": "engine.events", "Animator": "engine.animation",
+                      "WaitForFrames": "engine.component"})
+    aliases = {"Window": "Window3D", "Camera": "Camera3D", "CharacterController": "CharacterController3D",
+               "DirectionalLight": "DirectionalLight3D", "PointLight": "PointLight3D", "Light": "Light3D",
+               "Cube": "create_cube", "create_box": "create_cube", "Mesh": "Object3D", "MeshRenderer": "Object3D"}
+    missing_attr(__name__, name, attr_hint(name, __all__, elsewhere, aliases), sys._getframe(1))
 
 
 __all__ = [

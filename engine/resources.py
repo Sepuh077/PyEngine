@@ -200,6 +200,8 @@ class Resources:
         
         # Check if file exists
         if not resource_path.exists():
+            from engine import errors as _err
+            _err.warn(f"Resource not found: {path}." + _err.file_hint(resource_path), "resources")
             return None
         
         # Load based on type
@@ -311,6 +313,9 @@ class Resources:
         ):
             return Scene2D.load(str_path)
 
+        from engine import errors as _err
+        _err.warn(f"Resources cannot load type {getattr(resource_type, '__name__', resource_type)!r}. "
+                  "Supported: GameObject, ScriptableObject, Material, Scene3D, Scene2D.", "resources")
         return None
     
     @classmethod

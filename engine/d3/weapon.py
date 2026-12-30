@@ -10,6 +10,7 @@ Or piece it together: ``Health`` + one or more ``Weapon`` + ``Shooter``
 on the same GameObject as ``CharacterController3D``.
 """
 from __future__ import annotations
+from engine import errors as _err
 
 import math
 import random
@@ -282,7 +283,7 @@ class Weapon(Component):
                 elif field_name == "arm_style":
                     arm = str(value).lower()
                     if arm not in ARM_STYLES:
-                        raise ValueError(f"Unknown arm_style '{value}'. Use: {list(ARM_STYLES)}")
+                        raise ValueError(f"Unknown arm_style '{value}'.{_err.did_you_mean(value, ARM_STYLES)} Use: {list(ARM_STYLES)}")
                     look["arm_style"] = arm
                 elif field_name == "hide_arms_when_closed":
                     look[field_name] = bool(value)
@@ -294,7 +295,8 @@ class Weapon(Component):
                     look[field_name] = max(0.0, float(value))
                 continue
             if key == "look" or not hasattr(settings, key):
-                raise TypeError(f"Unknown weapon crosshair option '{raw_key}'")
+                opts = sorted((set(_STYLE_KEYS) | set(aliases) | {k for k in vars(settings) if k != "look"}))
+                raise TypeError(f"Unknown weapon crosshair option '{raw_key}'." + _err.hint(raw_key, opts))
             if key == "style":
                 from engine.d3.crosshair import _resolve_style
                 resolved = _resolve_style(value)
@@ -577,6 +579,11 @@ class Weapon(Component):
 
 def _apply_kwargs(obj, kwargs) -> None:
     for key, value in kwargs.items():
+        if not hasattr(obj, key):
+            fields = [n for n, _ in obj.get_inspector_fields()] + ["ammo"]
+            _err.warn(_err.unknown("weapon option", key, fields) + " It was stored but has no effect.", "weapon")
+        if key == "fire_mode" and value not in (FireMode.HITSCAN, FireMode.PROJECTILE):
+            _err.warn(_err.unknown("fire_mode", value, [FireMode.HITSCAN, FireMode.PROJECTILE]), "weapon")
         setattr(obj, key, value)
 
 
@@ -1007,6 +1014,14 @@ def create_shooter(
     **character_kwargs,
 ):
     """First-person body with health, a shooter, and the named weapon presets."""
+    if isinstance(weapons, str):
+        raise ValueError(f"weapons must be a list of names, got the string '{weapons}'. Use weapons=['{weapons}'].")
+    allowed = ("walk_speed", "height", "radius", "visible")
+    for k in character_kwargs:
+        if k not in allowed:
+            raise TypeError(_err.unknown("create_shooter option", k,
+                                         ("health", "team", "weapons", "color", "use_actions") + allowed)
+                            + " Set other CharacterController3D fields on the component afterwards.")
     go = create_character(position=position, color=color, **character_kwargs)
     go.name = "Shooter"
     go.tag = "Player"
@@ -1021,7 +1036,7 @@ def create_shooter(
     for name in weapons:
         factory = factories.get(str(name).lower())
         if factory is None:
-            raise ValueError(f"Unknown weapon '{name}'. Use: {sorted(factories)}")
+            raise ValueError(f"Unknown weapon '{name}'.{_err.did_you_mean(name, factories)} Use: {sorted(factories)}")
         go.add_component(factory())
     shooter = Shooter()
     go.add_component(shooter)

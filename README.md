@@ -15,6 +15,8 @@ PyEngine is a beginner-friendly **2D/3D game engine for Python**, inspired by [A
 
 **Status:** Alpha (`0.1.0`) · **License:** [MIT](LICENSE) · **Python:** 3.10–3.12
 
+**Guides:** [Core workflow](docs/core-workflow.md) · [Weapons & combat](docs/weapons-combat.md) · [HTML UI](docs/html-ui.md) · [Input actions](docs/input-actions.md) · [Gameplay events](docs/gameplay-events.md) · [API reference](docs/api-reference.md) · [Guide for coding agents](AGENTS.md)
+
 ```bash
 pip install -e ".[dev]"   # from a clone
 pyengine --version
@@ -124,6 +126,7 @@ pyengine --fps startproject myfps # same starter, flag before the command
 pyengine startproject --no-venv mygame # skip the project's own .venv
 cd mygame
 pyengine run
+pyengine test-run --frames 300   # headless scripted run with a JSON report
 pyengine editor
 pyengine build                   # PyInstaller directory
 pyengine build --onefile
@@ -138,6 +141,8 @@ mygame/
   .venv/
   main.py
   settings.py
+  AGENTS.md
+  PYENGINE_API.md
   requirements.txt
   pyproject.toml
   build.py
@@ -284,6 +289,7 @@ Runnable demos in `examples/`:
 
 | Script | Topic |
 |--------|--------|
+| `example_drone_arena.py` | **Start here.** A complete small shooter with input actions, events, HTML UI and a scripted test |
 | `example_basic.py` | Load mesh, camera, particles |
 | `example_game.py` / `example_fps_camera.py` | Gameplay-style input |
 | `example_character.py` | First-person walk, crouch, push, pick up |
@@ -350,7 +356,7 @@ class Range(Scene3D):
             self.shooter.release()
 ```
 
-`create_shooter` is a first-person body plus `Health`, rifle / shotgun / rocket presets, and `Shooter` (fire, reload, switch). `hitscan()` and `apply_hit()` are public if you want a custom gun. See `examples/example_shooter.py`.
+`create_shooter` is a first-person body plus `Health`, rifle / shotgun / rocket presets, and `Shooter` (fire, reload, switch). `hitscan()` and `apply_hit()` are public if you want a custom gun. See `examples/example_shooter.py` and the [weapons and combat guide](docs/weapons-combat.md).
 
 ### Skeletal animation
 
@@ -454,7 +460,7 @@ self.canvas.add(btn)
 
 ### HTML & CSS UI
 
-In-game HUDs, menus and scoreboards can be written in a subset of HTML and CSS. The engine lays them out and draws them itself, with no browser or extra dependency. See `examples/example_html_ui.py` and `examples/html_ui/`.
+In-game HUDs, menus and scoreboards can be written in a subset of HTML and CSS. The engine lays them out and draws them itself, with no browser or extra dependency. See `examples/example_html_ui.py`, `examples/html_ui/` and the [HTML UI guide](docs/html-ui.md).
 
 ```html
 <!-- ui/hud.html -->
@@ -665,6 +671,14 @@ Color.from_hex("#FF8800")
 
 ## Testing
 
+To test your own game headlessly with scripted input, use `pyengine test-run` or `engine.testing.GameHarness`. See [Test without playing](docs/core-workflow.md#6-test-without-playing).
+
+```bash
+pyengine test-run examples/example_drone_arena.py --input examples/drone_arena/smoke.json
+```
+
+Engine tests:
+
 ```bash
 pip install -e ".[dev]"
 python -m pytest tests/ -q
@@ -692,6 +706,8 @@ python bench_cython.py
 ---
 
 ## API overview
+
+Full signatures are in the [API reference](docs/api-reference.md).
 
 ### Core
 

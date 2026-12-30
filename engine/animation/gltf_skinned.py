@@ -54,7 +54,8 @@ class _Document:
 
     def __init__(self, path: str):
         self.path = path
-        with open(path, "rb") as fh:
+        from engine.errors import open_hinted
+        with open_hinted(path, "Model file", (".glb", ".gltf"), mode="rb") as fh:
             data = fh.read()
         base_dir = os.path.dirname(os.path.abspath(path))
         bin_chunk = None
@@ -226,7 +227,9 @@ class SkinnedModel:
             lowered = {k.lower(): k for k in self.clips}
             key = lowered.get(str(name).lower())
             if key is None:
-                raise KeyError(f"No clip named {name!r}. Available: {', '.join(self.clips)}") from None
+                from engine.errors import LookupMessage, did_you_mean
+                raise LookupMessage(f"No clip named {name!r}.{did_you_mean(name, self.clips)} "
+                                    f"Available: {', '.join(self.clips) or '(this model has no clips)'}") from None
             return self.clips[key]
 
     def has_clip(self, name: str) -> bool:

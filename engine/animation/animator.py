@@ -35,6 +35,7 @@ Typical usage::
     animator.set_parameter("is_walking", True)   # triggers transition
 """
 
+from engine import errors as _err
 from enum import IntEnum
 from typing import Any, Callable, overload, List, Dict, Union
 from dataclasses import dataclass
@@ -268,14 +269,15 @@ class Animator(Component):
 
         if new_state and new_state is not self._current_state:
             if new_state.name not in self._states:
-                raise AttributeError(f"The state {new_state.name} is not registered in the Animator")
+                raise AttributeError(f"The state {new_state.name} is not registered in the Animator. Call register_state() first."
+                                     + _err.hint(new_state.name, self._states, "States"))
             self._set_state(new_state)
 
     def get_parameter_value(self, name: str):
         try:
             return self._parameters[name]
         except KeyError:
-            raise KeyError(f"Parameter with name {name} is not registered.")
+            raise _err.LookupMessage(f"Parameter with name {name} is not registered." + _err.hint(name, self._parameters, "Parameters"))
 
     def update(self):
         """Advance the current state's clip by the appropriate delta time."""
@@ -362,6 +364,6 @@ class SkeletalAnimator(Animator):
     def play_state(self, name: str) -> None:
         state = self._states.get(name)
         if state is None:
-            raise KeyError(f"No animator state named {name!r}")
+            raise _err.LookupMessage(f"No animator state named {name!r}." + _err.hint(name, self._states, "States"))
         if state is not self._current_state:
             self._set_state(state)

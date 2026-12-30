@@ -17,3 +17,6 @@ include pyproject.toml
 include setup.py
 include requirements.txt
 recursive-include engine/templates/fps *
+recursive-include engine/templates/agents *
+include AGENTS.md
+recursive-include docs *.md

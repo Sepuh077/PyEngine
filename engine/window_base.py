@@ -58,6 +58,10 @@ except ImportError:
     HAS_MODERNGL = False
 
 
+# Set by engine.testing while a scripted test run owns window creation.
+_test_session = None
+
+
 class WindowBase:
     """Abstract base for both 2D and 3D engine windows.
 
@@ -109,6 +113,9 @@ class WindowBase:
         manage_gc: Optional[bool] = None,
         gc_debug: bool = False,
     ):
+        if _test_session is not None and _test_session.init_window(self, locals()):
+            return
+
         if not HAS_MODERNGL:
             raise ImportError(
                 "ModernGL is required. Install with: pip install moderngl"
@@ -959,6 +966,9 @@ class WindowBase:
                         )
 
     def run(self, fps: int = 60):
+        if _test_session is not None:
+            _test_session.run_window(self, fps)
+            return
         self._fps = fps
         self.start()
         self._running = True

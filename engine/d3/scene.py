@@ -331,6 +331,11 @@ class Scene3D(Scene):
             go = GameObject()
             go.add_component(obj_or_filename)
         else:
+            from engine.component import Component
+            if obj_or_filename is None or isinstance(obj_or_filename, (Component, type)):
+                kind = type(obj_or_filename).__name__
+                raise TypeError(f"Scene3D.add_object() needs a GameObject, an Object3D or a model path, got {kind}. "
+                                f"Wrap components first: go = GameObject(); go.add_component({kind}_instance).")
             go = GameObject()
             obj3d = Object3D(obj_or_filename, **kwargs)
             go.add_component(obj3d)
@@ -524,8 +529,8 @@ class Scene3D(Scene):
         """
         Load a scene file and return the created Scene3D.
         """
-        with open(path, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
+        from engine.scene import _read_scene_file
+        data = _read_scene_file(path)
         from pathlib import Path
         from .object3d import set_model_search_roots, _MODEL_SEARCH_ROOTS
         scene_dir = Path(path).resolve().parent

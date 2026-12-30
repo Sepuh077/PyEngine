@@ -48,3 +48,5 @@ engine/cython/*.pyd
 
 # Local virtualenv
 .venv/
+
+.pyengine-test/

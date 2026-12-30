@@ -9,6 +9,7 @@ Usage:
     pyengine startproject --no-venv <name>    Create a project without a .venv
     pyengine build                  Build executable
     pyengine run                    Run the project
+    pyengine test-run [target]      Run a game headlessly and report results
     pyengine editor                 Launch the editor
     pyengine --version              Show version
     pyengine --help                 Show help
@@ -793,6 +794,7 @@ env/
 # PyEngine specific
 *.log
 .cache/
+.pyengine-test/
 """
 
 
@@ -1413,6 +1415,9 @@ def _render_template(template: str, project_name: str, engine_req: str, project_
 
 
 def _finish_project(project_path: Path, project_name: str, label: str, create_venv: bool, fps: bool) -> None:
+    from engine import agentdocs
+    for filename in agentdocs.write(project_path, project_name, label):
+        print(f"  Created {filename}")
     if create_venv:
         try:
             setup_project_venv(project_path)
@@ -1430,9 +1435,7 @@ def cmd_build(args) -> None:
     project_path = Path(args.project_path or ".").resolve()
 
     if not (project_path / "main.py").exists():
-        print(f"Error: No main.py found in {project_path}")
-        print("Make sure you're in a valid PyEngine project directory.")
-        sys.exit(1)
+        _no_project(project_path)
 
     if args.clean:
         BuildSystem.clean(project_path)
@@ -1455,9 +1458,7 @@ def cmd_run(args) -> None:
     main_file = project_path / "main.py"
 
     if not main_file.exists():
-        print(f"Error: No main.py found in {project_path}")
-        print("Make sure you're in a valid PyEngine project directory.")
-        sys.exit(1)
+        _no_project(project_path)
 
     print(f"Running project: {project_path.name}")
 
@@ -1496,9 +1497,55 @@ def cmd_editor(args) -> None:
 # ============================================================================
 
 
+class _Parser(argparse.ArgumentParser):
+    """ArgumentParser that suggests close matches for mistyped commands and flags."""
+
+    def error(self, message):
+        from engine.errors import did_you_mean
+        flags = [o for a in self._actions for o in a.option_strings]
+        m = re.search(r"invalid choice: '?([^' ]+)'?", message)
+        if m:
+            for a in self._actions:
+                if a.choices:
+                    tip = did_you_mean(m.group(1), a.choices)
+                    if tip:
+                        message += "." + tip
+                        break
+        m = re.search(r"unrecognized arguments: (.*)", message)
+        if m:
+            every = list(flags)
+            for a in self._actions:
+                if isinstance(a, argparse._SubParsersAction):
+                    for sub in a.choices.values():
+                        every += [o for b in sub._actions for o in b.option_strings]
+            for arg in m.group(1).split():
+                if arg.startswith("-"):
+                    message += did_you_mean(arg.split("=")[0], sorted(set(every)))
+        message = message.replace("..", ".")
+        if "unrecognized arguments" in message:
+            message += f" (see '{self.prog} --help')"
+        super().error(message)
+
+
+def _no_project(project_path):
+    print(f"Error: No main.py found in {project_path}")
+    print("Make sure you're in a valid PyEngine project directory.")
+    try:
+        found = sorted(p.parent.name for p in Path(project_path).glob("*/main.py"))
+    except OSError:
+        found = []
+    if found:
+        print("Projects in this folder: " + ", ".join(found[:10]) + f". Try --project-path {found[0]}")
+    elif not Path(project_path).exists():
+        print("That folder does not exist.")
+    else:
+        print("Create a project with: pyengine startproject <name>")
+    sys.exit(1)
+
+
 def main():
     """Main CLI entry point."""
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="pyengine",
         description="PyEngine CLI - Create and manage 2D/3D game projects",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1511,6 +1558,7 @@ Examples:
   pyengine --fps startproject mygame     Create a first-person shooter project
   pyengine startproject --no-venv mygame Create a project without its own .venv
   pyengine run                           Run the current project
+  pyengine test-run . --frames 300       Test the game headlessly and report results
   pyengine build                         Build executable
   pyengine editor                        Launch the editor
   pyengine --version                     Show version information
@@ -1622,6 +1670,15 @@ Examples:
         default=[],
     )
 
+    test_parser = subparsers.add_parser(
+        "test-run",
+        help="Run a game headlessly with scripted input and report results",
+        description="Run a game with a fixed timestep and optional scripted input, then report "
+                    "errors, timing, state and events. Exits 1 on errors or failed checks.",
+    )
+    from engine.testing import add_arguments as _add_test_arguments
+    _add_test_arguments(test_parser)
+
     # editor command
     editor_parser = subparsers.add_parser(
         "editor",
@@ -1635,7 +1692,10 @@ Examples:
     )
 
     # Parse arguments
-    args = parser.parse_args()
+    from engine.testing import split_args as _split_args
+    argv, game_args = _split_args(sys.argv[1:])
+    args = parser.parse_args(argv)
+    args.game_args = game_args
 
     if args.command == "startproject":
         use_2d = getattr(args, "use_2d", False) or getattr(args, "global_use_2d", False)
@@ -1648,6 +1708,9 @@ Examples:
         cmd_build(args)
     elif args.command == "run":
         cmd_run(args)
+    elif args.command == "test-run":
+        from engine.testing import command as _test_command
+        sys.exit(_test_command(args))
     elif args.command == "editor":
         cmd_editor(args)
     else:

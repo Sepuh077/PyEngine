@@ -1,4 +1,5 @@
 from __future__ import annotations
+from engine import errors as _err
 
 from typing import List, Optional, Type, TypeVar, Generator, Any, Dict, Tuple, Union, TYPE_CHECKING
 import importlib
@@ -141,6 +142,12 @@ class GameObject:
         # Enforce that certain components are singular per GameObject.
         # Multiple Scripts are allowed and encouraged; Rigidbody, Animator,
         # and ParticleSystem are designed as one-per-object.
+        if isinstance(component, type):
+            raise AttributeError(f"add_component() needs an instance, but got the class {component.__name__}. "
+                                 f"Use add_component({component.__name__}()).")
+        if not isinstance(component, Component) and not hasattr(component, "on_attach"):
+            raise AttributeError(f"add_component() on '{self.name}' expected a Component or Script instance, "
+                                 f"got {type(component).__name__}. Subclass engine.component.Script.")
         cls_name = component.__class__.__name__
         if cls_name in ("Rigidbody3D", "Rigidbody2D", "Rigidbody"):
             existing = self._rigidbody
@@ -547,6 +554,8 @@ class GameObject:
 
     def get_component(self, component_type: Type[T]) -> Optional[T]:
         """Return the first component of the given type (or a subclass)."""
+        if not isinstance(component_type, type):
+            self._bad_component_type("get_component", component_type)
         # Fast path: exact type or known base already indexed
         bucket = self._components_by_type.get(component_type)
         if bucket:
@@ -557,7 +566,29 @@ class GameObject:
                 return comp
         return None
 
+    def _bad_component_type(self, fn, value):
+        if not (value is None or isinstance(value, (str, Component))):
+            return
+        have = [type(c).__name__ for c in self.components]
+        if isinstance(value, Component):
+            n = type(value).__name__
+            raise TypeError(f"{fn}() needs a component class, but got an instance. Use {fn}({n}).")
+        raise TypeError(f"{fn}() needs a component class such as Health, got {value!r}."
+                        + _err.hint(value, have, f"Components on '{self.name}'"))
+
+    def require_component(self, component_type: Type[T]) -> T:
+        """Like get_component(), but raise LookupError listing what is attached when missing."""
+        comp = self.get_component(component_type)
+        if comp is None:
+            n = getattr(component_type, "__name__", str(component_type))
+            raise LookupError(f"GameObject '{self.name}' has no {n} component. Attached: "
+                              f"{_err.listing(type(c).__name__ for c in self.components)}. "
+                              f"Add one with add_component({n}(...)).")
+        return comp
+
     def get_components(self, component_type: Type[T]) -> List[T]:
+        if not isinstance(component_type, type):
+            self._bad_component_type("get_components", component_type)
         bucket = self._components_by_type.get(component_type)
         if bucket is not None:
             return list(bucket)  # type: ignore[return-value]

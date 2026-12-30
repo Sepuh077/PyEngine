@@ -1,0 +1,82 @@
+{
+ "description": "Shoot the first drone, overcharge, pause and resume, then clear every wave.",
+ "frames": 560,
+ "steps": [
+  {
+   "frame": 30,
+   "action": "jump"
+  },
+  {
+   "frame": 100,
+   "expect": {
+    "state.wave": 1,
+    "state.drones": 3
+   }
+  },
+  {
+   "frame": 110,
+   "key": "f"
+  },
+  {
+   "frame": 120,
+   "expect": {
+    "state.overcharged": true
+   }
+  },
+  {
+   "frame": 120,
+   "click": "left",
+   "hold": 30
+  },
+  {
+   "frame": 160,
+   "expect": {
+    "state.score": {
+     ">=": 100
+    },
+    "state.drones": {
+     "<=": 2
+    }
+   }
+  },
+  {
+   "frame": 165,
+   "key": "escape"
+  },
+  {
+   "frame": 175,
+   "expect": {
+    "state.mode": "paused",
+    "scene.time_scale": 0
+   }
+  },
+  {
+   "frame": 180,
+   "click_ui": "#resume"
+  },
+  {
+   "frame": 190,
+   "expect": {
+    "state.mode": "play"
+   }
+  },
+  {
+   "frame": 195,
+   "call": "clear_wave"
+  },
+  {
+   "frame": 340,
+   "call": "clear_wave"
+  },
+  {
+   "frame": 500,
+   "call": "clear_wave"
+  }
+ ],
+ "expect": {
+  "state.mode": "won",
+  "state.wave": 3,
+  "events.wave_cleared": 3,
+  "events.jump": 1
+ }
+}

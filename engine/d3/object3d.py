@@ -140,7 +140,24 @@ class Object3D(Component):
             self._mark_colliders_dirty()
 
     def _load_with_trimesh(self, filename: str):
-        loaded = trimesh.load(filename)
+        try:
+            loaded = trimesh.load(filename)
+        except (ValueError, FileNotFoundError) as exc:
+            import os
+            if not isinstance(filename, (str, os.PathLike)) or os.path.exists(filename):
+                raise
+            from engine import errors as _err
+            places = [os.path.abspath(filename)] + [os.path.join(r, str(filename)) for r in _MODEL_SEARCH_ROOTS]
+            try:
+                from engine.resources import Resources
+                places.append(os.path.join(str(Resources.get_assets_path()), str(filename)))
+            except Exception:
+                pass
+            msg = (f"Model file not found: {filename} ({exc})."
+                   + _err.file_hint(filename, places, (".obj", ".glb", ".gltf", ".fbx", ".stl", ".ply", ".dae")))
+            if isinstance(exc, FileNotFoundError):
+                raise FileNotFoundError(exc.errno or 2, msg, str(filename)) from None
+            raise ValueError(msg) from None
 
         if isinstance(loaded, trimesh.Scene):
             dumped = loaded.dump(concatenate=True)

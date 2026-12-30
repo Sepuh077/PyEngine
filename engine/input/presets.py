@@ -1,5 +1,6 @@
 """Built-in input presets. Register your own with register_preset()."""
 from __future__ import annotations
+from engine import errors as _err
 
 import copy
 
@@ -75,7 +76,7 @@ def get_preset(name: str) -> dict:
     try:
         return copy.deepcopy(PRESETS[name.lower()])
     except KeyError:
-        raise ValueError(f"unknown input preset '{name}' (use {', '.join(sorted(PRESETS))})") from None
+        raise ValueError(f"unknown input preset '{name}' (use {', '.join(sorted(PRESETS))})." + _err.did_you_mean(name, PRESETS)) from None
 
 
 def register_preset(name: str, data: dict) -> None:

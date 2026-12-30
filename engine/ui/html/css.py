@@ -681,7 +681,13 @@ def _expand(name: str, value: str) -> List[Tuple[str, str]]:
         return [("text-decoration", value)]
     if name in _IGNORED or name.startswith("-webkit"):
         return []
-    warn_once(f"unsupported property '{name}'")
+    msg = f"unsupported property '{name}'"
+    if msg not in _warned:
+        from engine.errors import did_you_mean
+        tip = did_you_mean(name, sorted(KNOWN | {"margin", "padding", "border", "background",
+                                                 "transition", "animation", "inset", "flex"}))
+        warn_once(msg + ("." + tip if tip else ""))
+        _warned.add(msg)
     return []
 
 

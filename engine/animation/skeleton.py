@@ -792,7 +792,8 @@ class SkeletalPlayer:
         for name in roots:
             idx = self.skeleton.index_of(name)
             if idx is None:
-                raise KeyError(f"No bone named {name!r}")
+                from engine.errors import LookupMessage, hint
+                raise LookupMessage(f"No bone named {name!r}." + hint(name, self.skeleton.names, "Bones"))
             mask[self.skeleton.descendants(idx)] = 1.0
         return mask
 

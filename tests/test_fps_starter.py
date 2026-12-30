@@ -62,7 +62,7 @@ def _classes(obj):
 
 def test_cli_fps_creates_scene_file_project(fps_project):
     expected = [
-        "main.py", "settings.py", "README.md", "scenes/main.scene",
+        "main.py", "settings.py", "README.md", "AGENTS.md", "PYENGINE_API.md", "scenes/main.scene",
         "scripts/fps_player.py", "scripts/fps_bullet.py",
         "scripts/fps_target.py", "scripts/fps_viewmodel.py",
         "assets/weapons/blaster-b.glb", "assets/weapons/blaster-d.glb",
@@ -75,7 +75,7 @@ def test_cli_fps_creates_scene_file_project(fps_project):
 
 
 def test_cli_fps_substitutes_placeholders(fps_project):
-    for rel in ("main.py", "settings.py", "README.md", "pyproject.toml"):
+    for rel in ("main.py", "settings.py", "README.md", "pyproject.toml", "AGENTS.md"):
         text = (fps_project / rel).read_text(encoding="utf-8")
         assert "{project_name}" not in text
         assert "StarterArena" in text
@@ -187,6 +187,8 @@ def test_template_is_packaged():
     manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
     assert "templates/fps" in pyproject
     assert "engine/templates/fps" in manifest
+    assert "templates/agents" in pyproject
+    assert "engine/templates/agents" in manifest
     assert (TEMPLATE / "scenes" / "main.scene").is_file()
 
 

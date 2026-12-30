@@ -67,7 +67,11 @@ class AudioClip:
         self.file_path: str = file_path
         self._sound: Optional[pygame.mixer.Sound] = None
         if _mixer_available:
-            self._sound = pygame.mixer.Sound(file_path)
+            try:
+                self._sound = pygame.mixer.Sound(file_path)
+            except FileNotFoundError as exc:
+                from engine.errors import missing_file
+                raise missing_file(exc, file_path, "Audio file", (".wav", ".ogg", ".mp3", ".flac")) from None
 
     # -- properties ----------------------------------------------------------
 

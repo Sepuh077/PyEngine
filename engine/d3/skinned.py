@@ -31,7 +31,12 @@ def load_shared_model(path: str) -> SkinnedModel:
 
 def character_asset(name: str) -> str:
     """Path of a bundled skinned character model."""
-    return os.path.join(ASSET_DIR, name)
+    path = os.path.join(ASSET_DIR, name)
+    if not os.path.exists(path) and os.path.isdir(ASSET_DIR):
+        from engine import errors as _err
+        models = sorted(f for f in os.listdir(ASSET_DIR) if f.lower().endswith((".glb", ".gltf")))
+        _err.warn(_err.unknown("bundled character", name, models), "assets")
+    return path
 
 
 class SkinnedMesh3D(Object3D):
@@ -559,7 +564,8 @@ class SkinnedMesh3D(Object3D):
         """Model-space 4x4 matrix of a bone (after normalisation)."""
         idx = bone if isinstance(bone, (int, np.integer)) else self.skeleton.index_of(bone)
         if idx is None:
-            raise KeyError(f"No bone named {bone!r}")
+            from engine.errors import LookupMessage, hint
+            raise LookupMessage(f"No bone named {bone!r}." + hint(bone, self.skeleton.names, "Bones"))
         m = self._globals[int(idx)].copy()
         m[:3, :3] *= self._model_scale
         m[:3, 3] = m[:3, 3] * self._model_scale + self._model_offset

@@ -6,6 +6,7 @@ opt in via ``@register_component`` or by calling ``register_component_type``.
 Legacy module aliases (``src.engine.*``) are still resolved for old scene files.
 """
 from __future__ import annotations
+from engine import errors as _err
 
 import importlib
 from typing import Dict, Optional, Type, TypeVar, Callable
@@ -149,12 +150,28 @@ def resolve_component_class(module_name: str, class_name: str) -> Type[Component
             "Only engine.* and project scripts.* are allowed."
         )
 
-    module = importlib.import_module(mod)
+    try:
+        module = importlib.import_module(mod)
+    except ModuleNotFoundError as exc:
+        if exc.name and (mod == exc.name or mod.startswith(exc.name + ".")):
+            parent, _, leaf = exc.name.rpartition(".")
+            names = []
+            try:
+                import pkgutil
+                names = [m.name for m in pkgutil.iter_modules(importlib.import_module(parent).__path__)] if parent else []
+            except Exception:
+                pass
+            raise ModuleNotFoundError(f"{exc.msg} (needed for component '{cls_name}')."
+                                      + (_err.hint(leaf, names, "Modules there") if names else
+                                         " Make sure the project folder is on sys.path."), name=exc.name) from None
+        raise
     comp_cls = getattr(module, cls_name, None)
     if comp_cls is None:
-        raise ValueError(f"Component class '{cls_name}' not found in {mod}")
+        names = sorted(n for n, v in vars(module).items()
+                       if isinstance(v, type) and issubclass(v, Component) and v.__module__ == module.__name__)
+        raise ValueError(f"Component class '{cls_name}' not found in {mod}." + _err.hint(cls_name, names, "Components there"))
     if not isinstance(comp_cls, type) or not issubclass(comp_cls, Component):
-        raise TypeError(f"{mod}.{cls_name} is not a Component subclass")
+        raise TypeError(f"{mod}.{cls_name} is not a Component subclass. Inherit from engine.component.Script or Component.")
     # Auto-register for next time
     register_component_type(comp_cls)
     return comp_cls

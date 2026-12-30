@@ -9,6 +9,7 @@
     actions.on("interact", open_door)
 """
 from __future__ import annotations
+from engine import errors as _err
 
 import copy
 import json
@@ -136,7 +137,18 @@ def _parse(spec: str) -> Control:
             return Control(key_name(int(rest)), "keyboard", "key", int(rest))
         if s == "wheel":
             return Control("wheel", "mouse", "wheel", "y")
-        raise ValueError(f"unknown key '{spec}'")
+        if "+" in rest.strip("+"):
+            raise ValueError(f"unknown key '{spec}'. Key combinations are not supported; bind a single key.")
+        extra = ""
+        if rest in _MOUSE or rest in ("mouse_left", "mouse_right", "left_mouse", "right_mouse"):
+            extra = " For mouse buttons use 'mouse:left' or 'mouse:right'."
+        elif rest in _gp.BUTTONS or rest in _gp.AXES:
+            extra = f" Did you mean 'pad:{rest}'?"
+        elif rest.startswith("num") and rest[-1:].isdigit():
+            extra = f" Did you mean '{rest[-1]}'?"
+        raise ValueError(f"unknown key '{spec}'." + (extra or _err.did_you_mean(rest, list(_KEY_CODES) + list(_KEY_ALIASES)))
+                         + " Use a-z, 0-9, f1-f12, space, enter, escape, tab, lshift, lctrl, lalt, up, down, left, right,"
+                         " or 'mouse:left', 'wheel:up', 'pad:a'.")
     if dev == "mouse":
         k = _MOUSE_ALIASES.get(rest, rest)
         if k in _MOUSE:
@@ -150,13 +162,13 @@ def _parse(spec: str) -> Control:
         if k.startswith("wheel_"):
             dev, rest = "wheel", k[6:]
         else:
-            raise ValueError(f"unknown mouse control '{spec}'")
+            raise ValueError(f"unknown mouse control '{spec}'." + _err.hint(k, list(_MOUSE) + ["delta", "x", "y", "wheel"], "Valid mouse: controls"))
     if dev in ("wheel", "scroll"):
         if rest in _WHEEL:
             return Control("wheel:" + rest, "mouse", "wheelstep", _WHEEL[rest])
         if rest in ("x", "y"):
             return Control("wheel" if rest == "y" else "wheel:x", "mouse", "wheel", rest)
-        raise ValueError(f"unknown wheel control '{spec}'")
+        raise ValueError(f"unknown wheel control '{spec}'." + _err.hint(rest, list(_WHEEL) + ["x", "y"], "Valid wheel: controls"))
     if dev in ("pad", "gamepad", "joy"):
         sign = 0
         if rest[-1] in "+-":
@@ -170,8 +182,8 @@ def _parse(spec: str) -> Control:
             return Control("pad:" + k + suffix, "gamepad", "padaxis", k, sign)
         if k in ("left_stick", "right_stick"):
             return Control("pad:" + k, "gamepad", "stick", k.split("_")[0])
-        raise ValueError(f"unknown gamepad control '{spec}'")
-    raise ValueError(f"unknown input device in '{spec}'")
+        raise ValueError(f"unknown gamepad control '{spec}'." + _err.hint(k, list(_gp.BUTTONS) + list(_gp.AXES) + ["left_stick", "right_stick"], "Valid pad: controls"))
+    raise ValueError(f"unknown input device in '{spec}'." + _err.hint(dev, ["key", "mouse", "wheel", "pad"], "Valid prefixes"))
 
 
 def label(spec) -> str:
@@ -219,10 +231,10 @@ class Binding:
         if raw is not None:
             self.control = control(raw)
         elif not self.parts:
-            raise ValueError(f"binding needs an input or composite parts: {spec!r}")
+            raise ValueError(f"binding needs an input or composite parts: {spec!r}. Use 'input', or parts {', '.join(_PARTS2 + _PARTS1)}.")
         unknown = set(d) - set(_OPTS)
         if unknown:
-            raise ValueError(f"unknown binding options {sorted(unknown)}")
+            raise ValueError(f"unknown binding options {sorted(unknown)}." + _err.hint(sorted(unknown)[0], _OPTS))
         self.scale = d.get("scale", 1.0)
         self.deadzone = d.get("deadzone")
         self.invert = bool(d.get("invert", False))
@@ -346,7 +358,7 @@ class Action:
                  deadzone=None, invert=False, invert_x=False, invert_y=False,
                  threshold=PRESS_POINT, clamp=True, label=None, rebindable=True):
         if kind not in _TYPES:
-            raise ValueError(f"unknown action type '{kind}' (use button, axis or vector)")
+            raise ValueError(f"unknown action type '{kind}' (use button, axis or vector)." + _err.did_you_mean(kind, _TYPES))
         self.name = name
         self.type = _TYPES[kind]
         self.context: Optional[InputContext] = context
@@ -429,7 +441,7 @@ class Action:
         if isinstance(callback, str) and callable(phase):
             callback, phase = phase, callback
         if phase not in _PHASES:
-            raise ValueError(f"unknown phase '{phase}'")
+            raise ValueError(f"unknown phase '{phase}'." + _err.hint(phase, ["pressed", "released", "held", "changed"]))
         if owner is None:
             owner = _ev._infer_owner(callback)
         cb = ActionCallback(self, _PHASES[phase], callback, owner)
@@ -490,6 +502,10 @@ def _as_list(b):
     return list(b) if isinstance(b, (list, tuple)) else [b]
 
 
+_ACTION_OPTS = ("sensitivity", "deadzone", "invert", "invert_x", "invert_y", "threshold",
+                "clamp", "label", "rebindable")
+
+
 class InputContext:
     """A group of actions switched on and off together ("gameplay", "menu").
 
@@ -538,6 +554,9 @@ class InputContext:
         if type is None:
             type = _guess_type(bindings)
         old = self.actions.get(name)
+        bad = [k for k in kw if k not in _ACTION_OPTS]
+        if bad:
+            raise TypeError(f"Action '{name}': " + _err.unknown("action option", bad[0], _ACTION_OPTS))
         act = Action(name, type, bindings, context=self, **kw)
         if old is not None:
             act._callbacks = old._callbacks
@@ -557,7 +576,11 @@ class InputContext:
                 self.map._changed()
 
     def __getitem__(self, name) -> Action:
-        return self.actions[name]
+        try:
+            return self.actions[name]
+        except KeyError:
+            raise _err.LookupMessage(f"unknown input action '{name}' in context '{self.name}'."
+                                     + _err.hint(name, sorted(self.actions), "Known actions")) from None
 
     def __contains__(self, name):
         return name in self.actions
@@ -574,7 +597,7 @@ def _block(b):
     if b is False or b is None:
         return "none"
     if b not in ("all", "shared", "none"):
-        raise ValueError(f"block must be 'all', 'shared' or 'none', not {b!r}")
+        raise ValueError(f"block must be 'all', 'shared' or 'none', not {b!r}." + _err.did_you_mean(b, ["all", "shared", "none"]))
     return b
 
 
@@ -762,8 +785,9 @@ class InputMap:
     def use_preset(self, name="fps") -> "InputMap":
         """Replace all actions with a built-in preset ("fps", "generic", "topdown")."""
         from .presets import get_preset
+        data = get_preset(name)
         self.clear()
-        self.load_dict(get_preset(name))
+        self.load_dict(data)
         self.preset = name
         return self
 
@@ -825,10 +849,22 @@ class InputMap:
             for a in ctx.actions.values():
                 a._frame = -1
 
+    def _check_context(self, verb, context):
+        if context in self.contexts or not self.contexts:
+            return
+        if context in self._lookup:
+            state = "True" if verb == "enable" else "False"
+            _err.warn(f"actions.{verb}('{context}') takes an input context, but '{context}' is an action. "
+                      f"Use actions['{context}'].enabled = {state}. Contexts: {_err.listing(self.contexts)}.", "input")
+        else:
+            _err.typo("Input context", context, self.contexts, 0.75, "input")
+
     def enable(self, context):
+        self._check_context("enable", context)
         return self.context(context).enable()
 
     def disable(self, context):
+        self._check_context("disable", context)
         return self.context(context).disable()
 
     def switch(self, context):
@@ -873,7 +909,7 @@ class InputMap:
         a = self.find(name)
         if a is None:
             known = ", ".join(sorted(self._lookup)) or "none; call actions.use_preset('fps')"
-            raise KeyError(f"unknown input action '{name}' (known: {known})")
+            raise _err.LookupMessage(f"unknown input action '{name}' (known: {known})." + _err.did_you_mean(name, self._lookup))
         return a
 
     __getitem__ = get
@@ -1341,13 +1377,14 @@ class InputMap:
     def rebind(self, action, spec, index=None, part=None, on_conflict="allow") -> RebindResult:
         """Replace a binding. on_conflict: "allow", "reject", "swap" or "unbind"."""
         if on_conflict not in ("allow", "reject", "swap", "unbind"):
-            raise ValueError("on_conflict must be allow, reject, swap or unbind")
+            raise ValueError(f"on_conflict must be allow, reject, swap or unbind, not {on_conflict!r}." + _err.did_you_mean(on_conflict, ["allow", "reject", "swap", "unbind"]))
         a = self.get(action)
         c = control(spec)
         if part is not None and index is None:
             index = next((i for i, b in enumerate(a.bindings) if part in b.parts), None)
             if index is None:
-                raise ValueError(f"'{action}' has no composite binding with part '{part}'")
+                parts = sorted({p for b in a.bindings for p in b.parts})
+                raise ValueError(f"'{action}' has no composite binding with part '{part}'." + _err.hint(part, parts, "Valid parts"))
         index = self._slot(a, c, index)
         found = self.conflicts(c, a.path, index=index if index is not None else -1, part=part)
         if found and on_conflict == "reject":
@@ -1500,6 +1537,10 @@ class InputMap:
         With a "preset" key the preset is loaded first and the file's
         contexts and actions are merged over it.
         """
+        if not isinstance(data, dict):
+            raise ValueError(f"Input map data must be a JSON object, got {type(data).__name__}.")
+        for k in data:
+            _err.typo("Input map field", k, ("pyengine_input", "preset", "default_context", "contexts", "actions", "overrides"), 0.75, "input")
         if "overrides" in data:
             for path, entry in data["overrides"].items():
                 a = self.find(path)
@@ -1568,9 +1609,13 @@ class InputMap:
     def load(self, path, merge=False) -> "InputMap":
         found = find_file(path)
         if found is None:
-            raise FileNotFoundError(f"input bindings file not found: {path}")
+            raise FileNotFoundError(f"input bindings file not found: {path}." + _err.file_hint(path, [os.path.join(r, str(path)) for r in _search_roots()]))
         with open(found, "r", encoding="utf-8-sig") as f:
-            return self.load_dict(json.load(f), merge=merge)
+            try:
+                data = json.load(f)
+            except json.JSONDecodeError as exc:
+                raise json.JSONDecodeError(f"invalid JSON in input bindings file {found}: {exc.msg}", exc.doc, exc.pos) from None
+            return self.load_dict(data, merge=merge)
 
     @classmethod
     def from_file(cls, path, **kw) -> "InputMap":

@@ -683,7 +683,8 @@ class Component:
 
     def add_component(self, component: "Component") -> "Component":
         if not self.game_object:
-            raise AttributeError("Current component must contain 'game_object' before adding a new component!")
+            raise AttributeError("Current component must contain 'game_object' before adding a new component! "
+                             "Attach this component to a GameObject first, and call super().__init__() in custom constructors.")
         return self.game_object.add_component(component)
 
     def get_component(self, component_type: Type[T]) -> Optional[T]:

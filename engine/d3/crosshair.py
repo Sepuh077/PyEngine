@@ -31,6 +31,7 @@ Custom look::
     crosshair.draw_callback = lambda crosshair, window: ...
 """
 from __future__ import annotations
+from engine import errors as _err
 
 import math
 import os
@@ -157,7 +158,7 @@ def get_crosshair_style(name: str) -> CrosshairStyle:
     try:
         return _STYLES[key]
     except KeyError:
-        raise KeyError(f"Unknown crosshair style '{name}'. Use: {sorted(_STYLES)}") from None
+        raise _err.LookupMessage(f"Unknown crosshair style '{name}'.{_err.did_you_mean(name, _STYLES)} Use: {sorted(_STYLES)}") from None
 
 
 def list_crosshair_styles() -> List[str]:
@@ -230,7 +231,7 @@ def _resolve_style(style: Any) -> CrosshairStyle:
             return found
         if os.path.isfile(style) or key.endswith(".png") or os.sep in style or "/" in style:
             return CrosshairStyle(name=style, sprite=style)
-        raise KeyError(f"Unknown crosshair style '{style}'. Use: {sorted(_STYLES)}")
+        raise _err.LookupMessage(f"Unknown crosshair style '{style}'.{_err.did_you_mean(style, _STYLES)} Use: {sorted(_STYLES)}")
     # A pygame Surface or similar image.
     return CrosshairStyle(name="custom", sprite=style)
 
@@ -679,7 +680,8 @@ class Crosshair:
                 self.offset_x = float(value[0])
                 self.offset_y = float(value[1])
             else:
-                raise TypeError(f"Unknown crosshair option '{raw_key}'")
+                opts = sorted(set(_SETTING_KEYS) | set(_STYLE_KEYS) | {"visible", "enabled", "follow_weapon", "draw_callback", "fov", "offset"})
+                raise TypeError(f"Unknown crosshair option '{raw_key}'." + _err.hint(raw_key, opts))
         return self
 
     # -- settings -----------------------------------------------------------
@@ -849,7 +851,7 @@ class Crosshair:
             return
         arm = str(value).lower()
         if arm not in ARM_STYLES:
-            raise ValueError(f"Unknown arm_style '{value}'. Use: {list(ARM_STYLES)}")
+            raise ValueError(f"Unknown arm_style '{value}'.{_err.did_you_mean(value, ARM_STYLES)} Use: {list(ARM_STYLES)}")
         self._set_override("arm_style", arm)
 
     @property

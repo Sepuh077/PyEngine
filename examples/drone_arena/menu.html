@@ -1,0 +1,17 @@
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #f1f5f9; }
+  .screen { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; background: rgba(6, 8, 12, 0.6); }
+  .card { width: 340px; padding: 28px; background: #182030; border-radius: 12px; text-align: center; animation: rise 0.2s ease-out; }
+  h1 { margin: 0 0 8px 0; font-size: 30px; }
+  p { margin: 0 0 18px 0; color: #a5b1c2; }
+  button { display: block; width: 100%; margin-top: 8px; padding: 11px; font-size: 17px; background: #2b3850; border: none; border-radius: 6px; transition: background-color 0.15s; }
+  button:hover { background: #3b4c6b; }
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+</style>
+<div class="screen"><div class="card">
+  <h1>{{title}}</h1>
+  <p>Score {{score:comma}} &middot; {{kills}} kills &middot; {{accuracy:.0f}}% accuracy</p>
+  <button id="resume" data-show="mode == 'paused'" data-on-click="resume">Resume</button>
+  <button id="restart" data-on-click="restart">Restart</button>
+  <button id="quit" data-on-click="quit">Quit</button>
+</div></div>

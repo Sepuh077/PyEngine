@@ -1525,6 +1525,12 @@ class Window3D(WindowBase):
                           Set to False when the editor wants to control script lifecycle.
         """
         
+        if isinstance(scene, (type, str)) or not hasattr(scene, "_attach_window"):
+            tip = (f"Call {scene.__name__}() to create an instance." if isinstance(scene, type)
+                   else "Load scene files with SceneManager.load_scene(path)." if isinstance(scene, str)
+                   else "Pass a Scene3D instance.")
+            raise AttributeError(f"show_scene() needs a scene instance, got {scene!r}. {tip}")
+
         # Detach current scene
         if self._current_scene:
             self._current_scene._detach_window()

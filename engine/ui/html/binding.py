@@ -62,7 +62,11 @@ class Stats:
 
     # -- mapping access -------------------------------------------------
     def __getitem__(self, key):
-        return self._data[key]
+        try:
+            return self._data[key]
+        except KeyError:
+            from engine.errors import LookupMessage, hint
+            raise LookupMessage(f"Stats has no key '{key}'." + hint(key, self._data, "Keys")) from None
 
     def __setitem__(self, key, value):
         self.set(key, value)
@@ -85,7 +89,10 @@ class Stats:
         data = self.__dict__.get("_data")
         if data is not None and key in data:
             return data[key]
-        raise AttributeError(key)
+        if data is None or key.startswith("_"):
+            raise AttributeError(key)
+        from engine.errors import hint
+        raise AttributeError(f"Stats has no key '{key}'." + hint(key, data, "Keys"))
 
     def __setattr__(self, key, value):
         if key.startswith("_"):
@@ -299,7 +306,11 @@ def format_value(v, spec: Optional[str]) -> str:
             v = int(round(float(v)))
         return format(v, spec)
     except (ValueError, TypeError, OverflowError):
-        warn_once(f"cannot format {type(v).__name__} with '{spec}'")
+        extra = ""
+        if spec not in FORMATS and spec.isalpha():
+            from engine.errors import hint
+            extra = "." + hint(spec, sorted(FORMATS), "Named formats")
+        warn_once(f"cannot format {type(v).__name__} with '{spec}'" + extra)
         return default_format(v)
 
 
