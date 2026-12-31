@@ -106,3 +106,23 @@ def test_async_load_error_reaches_callback(tmp_path):
     manager._current_load.join(10)
     manager.poll()
     assert len(errors) == 1 and errors[0] is manager.get_loading_error()
+
+
+def test_readme_images_exist():
+    text = _text("README.md")
+    refs = re.findall(r'<img[^>]+src="(images/[^"]+)"', text)
+    assert refs
+    for ref in refs:
+        assert (ROOT / ref).is_file(), ref
+        assert f"include {ref}" in _text("MANIFEST.in")
+
+
+def test_logo_set_is_complete():
+    folder = ROOT / "images" / "logo"
+    for prefix in ("logo", "logo-with-name"):
+        for variant in ("transparent-for-dark-bg", "transparent-for-light-bg", "navy", "white"):
+            assert (folder / f"{prefix}-{variant}.png").is_file()
+    for png in folder.rglob("*.png"):
+        # A Git LFS pointer would start with "version https://git-lfs".
+        assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", png.name
+    assert "images/logo/**/*.png -filter" in _text(".gitattributes")

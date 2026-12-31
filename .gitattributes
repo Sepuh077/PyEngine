@@ -7,3 +7,7 @@ engine/d3/assets/crosshairs/*.png -filter -diff -merge -text
 
 # Bundled skinned character models are stored directly in git, not LFS.
 engine/d3/assets/characters/* -filter -diff -merge -text
+
+# Logos are small and the README shows one, so keep them out of Git LFS.
+images/logo/**/*.png -filter -diff -merge -text
+images/logo/*.ico binary

@@ -20,6 +20,7 @@ recursive-include engine/templates/fps *
 recursive-include engine/templates/agents *
 include AGENTS.md
 recursive-include docs *.md
+include images/logo/app-icon.png
 
 # The test suite needs examples, sample assets and CI files that the sdist
 # does not carry. Run the tests from a git checkout.

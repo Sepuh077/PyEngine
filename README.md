@@ -1,7 +1,7 @@
 <table>
 <tr>
 <td width="220" valign="middle">
-  <img src="images/logo.jpg" alt="PyEngine logo" width="200">
+  <img src="images/logo/app-icon.png" alt="PyEngine logo" width="200">
 </td>
 <td valign="middle">
 
@@ -822,6 +822,7 @@ examples/             # demos
 tests/                # pytest suite (+ optional window tests)
 example/              # sample assets (meshes, glTF)
 docs/                 # guides and API reference
+images/logo/          # PyEngine logos (PNG, SVG, ICO)
 benchmarks/           # frame, update and particle benchmarks
 bench_cython.py
 AGENTS.md             # guide for coding agents
