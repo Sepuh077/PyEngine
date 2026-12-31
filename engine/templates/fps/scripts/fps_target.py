@@ -92,7 +92,7 @@ class FpsTarget(Script):
             try:
                 rb.velocity = (0.0, 0.0, 0.0)
                 rb.angular_velocity = (0.0, 0.0, 0.0)
-            except Exception:
+            except (AttributeError, TypeError, ValueError):
                 pass
         if self._health is not None:
             self._health.current = float(self._health.max_health)

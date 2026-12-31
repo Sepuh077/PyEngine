@@ -277,13 +277,13 @@ def test_cli(game_file, tmp_path):
 
 @pytest.mark.window
 def test_screenshot(game_file, tmp_path):
-    from tests.window_support import prepare_for_gl_window, require_display
+    from tests.window_support import prepare_for_gl_window, require_display, skip_or_fail
     prepare_for_gl_window()
     require_display()
     shot = tmp_path / "shot.png"
     rep = run_game(game_file, frames=5, screenshot=shot)
     if not rep["rendered"]:
-        pytest.skip("no display")
+        skip_or_fail("no display")
     assert rep["ok"], rep["errors"]
     from PIL import Image
     img = Image.open(shot).convert("RGB")

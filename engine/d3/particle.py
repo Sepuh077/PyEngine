@@ -9,6 +9,8 @@ import random
 
 import numpy as np
 
+from engine.log import log_ignored
+
 try:
     from engine.cython import CYTHON_ENABLED
     if not CYTHON_ENABLED:
@@ -414,7 +416,7 @@ class ParticleSystem(Component):
                     elif hasattr(prev_container, "objects") and particle.obj in prev_container.objects:
                         prev_container.objects.remove(particle.obj)
                 except Exception:
-                    pass
+                    log_ignored("particle: remove from previous container")
             self._particles = []
         had_pool = bool(self._particles)
         if self._ensure_pool() and not had_pool and self._playing:
@@ -495,7 +497,7 @@ class ParticleSystem(Component):
                     elif c is not None and hasattr(c, "objects") and particle.obj in c.objects:
                         c.objects.remove(particle.obj)
                 except Exception:
-                    pass
+                    log_ignored("particle: remove from container")
             self._particles = []
             self._resolve_container()
 
@@ -509,7 +511,7 @@ class ParticleSystem(Component):
                             try:
                                 self._container.add_object(particle.obj)
                             except Exception:
-                                pass
+                                log_ignored("particle: add to container")
             return True
 
         if not self._container_is_valid_scene():

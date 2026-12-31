@@ -83,7 +83,9 @@ floor.get_component(Object3D).color = (0.4, 0.4, 0.4)
 - During play use `scene.instantiate(obj)` and `scene.destroy(obj)`. Both take effect at the end of the frame.
 - Find things with `scene.get_objects_by_tag("Enemy")` and `obj.get_component(Health)`. `scene.require_object(name)` and `obj.require_component(Health)` raise a helpful error when something is missing.
 - Scripts get `on_collision_enter(other)`, where `other` is a collider. Set `collider.collision_mode = CollisionMode.TRIGGER` to detect without blocking.
-- `scene.raycast_closest(origin, direction, max_distance=50, ignore=[player])` returns a hit with `collider`, `point`, `normal` and `distance`, or `None`.
+- `scene.raycast_closest(origin, direction, max_distance=50, ignore=[player])` returns a hit with `collider`, `point`, `normal` and `distance`, or `None`. For mouse picking, pass `*window.screen_ray(x, y)`.
+- `scene.light.direction = (0.4, -1.0, -0.3)` aims the sun. Add more `DirectionalLight3D` components for extra lights (up to 4).
+- `obj.get_component(Object3D).material = LitMaterial(color_map="assets/wood.png")` textures an object. Loaded glTF models bring their own textures.
 - `scene.save(path)` and `SceneManager.load_scene(path)` store and load levels. `pyengine editor` edits them visually.
 
 ## 5. Input and events

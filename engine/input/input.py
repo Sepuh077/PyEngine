@@ -1,5 +1,7 @@
 from typing import Tuple, Set, Optional
 
+from engine.log import log_ignored
+
 class _InputMeta(type):
     """Expose the cursor request as class-level properties on Input."""
 
@@ -214,7 +216,7 @@ def _apply_pygame_cursor_visible(visible: bool) -> None:
     try:
         _pygame_orig_set_visible(bool(visible))
     except Exception:
-        pass
+        log_ignored("input: set cursor visible")
 
 
 def _apply_pygame_cursor_locked(locked: bool) -> None:
@@ -223,7 +225,7 @@ def _apply_pygame_cursor_locked(locked: bool) -> None:
     try:
         _pygame_orig_set_grab(bool(locked))
     except Exception:
-        pass
+        log_ignored("input: set cursor grab")
 
 
 def install_pygame_cursor_hooks() -> None:

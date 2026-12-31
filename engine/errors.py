@@ -138,7 +138,7 @@ def missing_attr(module: str, name: str, suffix: str, frame=None):
     if frame is not None:
         try:
             op = dis.opname[frame.f_code.co_code[frame.f_lasti]]
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             pass
     if op in ("IMPORT_FROM", "INSTRUMENTED_IMPORT_FROM"):
         raise ImportError(f"cannot import name '{name}' from '{module}'{suffix}", name=module)

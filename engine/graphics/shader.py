@@ -30,6 +30,7 @@ Built-in presets are available via class methods:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from engine.log import log_ignored
 from enum import Enum
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -272,7 +273,7 @@ class Shader:
                 try:
                     prog.release()
                 except Exception:
-                    pass
+                    log_ignored("shader: ignored error")
             self._compiled_programs.clear()
 
     # -- Serialization ----------------------------------------------------

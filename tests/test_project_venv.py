@@ -255,7 +255,7 @@ def test_upstream_fallback_pins_matching_tag(tmp_path, monkeypatch):
     _as_installed(monkeypatch, dist)
     monkeypatch.setattr(cli, "_snapshot_name", lambda d: None)
     monkeypatch.setattr(cli, "_upstream_tag", lambda version: "v" + version)
-    assert cli.engine_requirement(tmp_path / "Game") == "pyengine @ git+https://github.com/Sepuh077/3D-engine.git@v0.1.0"
+    assert cli.engine_requirement(tmp_path / "Game") == "pyengine @ git+https://github.com/Sepuh077/PyEngine.git@v0.1.0"
 
 
 def test_local_checkout_is_editable():

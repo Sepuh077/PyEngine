@@ -252,7 +252,7 @@ def _load_source(sprite: Any):
         surf = pygame.image.load(sprite)
         try:
             surf = surf.convert_alpha()
-        except Exception:
+        except pygame.error:
             pass
         # Bundled sprites have a lot of empty margin. Crop to the glyph so
         # center_size is the visible size of the center mark.

@@ -10,6 +10,7 @@ from enum import Enum
 import numpy as np
 
 from engine.component import Component, Script, WaitForSeconds, WaitEndOfFrame, WaitForFrames, Time, Tag
+from engine.log import log_ignored
 from engine.transform import Transform
 from engine.types import Vector3, Vector2
 
@@ -1016,7 +1017,7 @@ class GameObject:
                             # Return the enum member by value
                             return enum_cls(enum_value)
                 except Exception:
-                    pass
+                    log_ignored("gameobject: deserialize enum")
                 
                 # Fallback: return the raw value if we can't reconstruct the enum
                 return enum_value
@@ -1079,7 +1080,7 @@ class GameObject:
                             instance = ScriptableObject.load(so_path)
                             return instance
                     except Exception:
-                        pass
+                        log_ignored("gameobject: load scriptable object")
                 
                 # Try to find by type and name
                 if so_type:
@@ -1145,7 +1146,7 @@ class GameObject:
                             except (AttributeError, ValueError):
                                 pass  # Field might not exist anymore
                 except Exception:
-                    pass  # If we can't reconstruct, return None
+                    log_ignored("gameobject: deserialize serializable")  # If we can't reconstruct, return None
                 
                 return serializable_instance
             
@@ -1200,7 +1201,7 @@ class GameObject:
                 temp_obj = temp_go.get_component(Object3D)
                 if temp_obj:
                     component.mesh = temp_obj.mesh
-                    component._post_process_geometry(f"primitive_sphere_{radius}")
+                    component._post_process_geometry(f"primitive_sphere_{subdivisions}")
             elif prim_type == "plane":
                 width = params.get("width", 10.0)
                 height = params.get("height", 10.0)
@@ -1239,7 +1240,7 @@ class GameObject:
                 component._load_sprite(str(path))
             except Exception:
                 # Missing image or load error: leave without surface (will use color only)
-                pass
+                log_ignored("gameobject: restore sprite")
 
     # =========================================================================
     # Static Query Methods (Unity-like Find functions)
@@ -1630,7 +1631,7 @@ class Prefab:
                         try:
                             setattr(comp, field_name, value)
                         except Exception:
-                            pass
+                            log_ignored("prefab: apply field to instance")
                     break
     
     @property

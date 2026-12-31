@@ -42,6 +42,8 @@ engine/cython/*.pyd
 # Local/dev scratch
 /assets/
 /Scenes/
+/sounds/
+/examples/sounds/
 /test.py
 /test_*.py
 !tests/

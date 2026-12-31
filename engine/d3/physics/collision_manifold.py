@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from engine.d3.physics.collider import Collider3D
 from engine.d3.physics.geometry import closest_point_on_triangle
 from engine.d3.physics.types import ColliderType
+from engine.log import log_ignored
 
 try:
     import os as _os
@@ -392,7 +393,7 @@ def _obb_multi_contact_points(Ca, Aa, Ea, Cb, Ab, Eb, normal, depth):
                 else:
                     return cy_pts
         except Exception:
-            pass
+            log_ignored("collision_manifold: cython obb contacts")
 
     # -----------------------------------------------------------------
     # Reference face on B: face whose outward normal best matches +n.

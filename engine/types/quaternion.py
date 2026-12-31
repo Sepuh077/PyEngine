@@ -6,6 +6,8 @@ import math
 from typing import Union, Tuple, Optional
 import numpy as np
 
+from engine.log import log_ignored
+
 try:
     from engine.cython import CYTHON_ENABLED
     if not CYTHON_ENABLED:
@@ -34,7 +36,7 @@ try:
         _this = _sys.modules[__name__]
         _this.Quaternion = _CQuaternion
 except Exception:
-    pass
+    log_ignored("quaternion: cython import")
 
 
 class Quaternion:
@@ -535,4 +537,4 @@ try:
         from engine.cython.cy_quaternion import Quaternion as _CQuaternion
         Quaternion = _CQuaternion
 except Exception:
-    pass
+    log_ignored("quaternion: cython class")

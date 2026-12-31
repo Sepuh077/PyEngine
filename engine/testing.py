@@ -137,6 +137,8 @@ import os, sys
 os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
 import pygame, moderngl
 pygame.display.init()
+import runpy
+runpy.run_path(sys.argv[1])["request_gl_context"](pygame)
 pygame.display.set_mode((64, 64), pygame.OPENGL | pygame.DOUBLEBUF | pygame.HIDDEN)
 moderngl.create_context(require=330).release()
 """
@@ -153,7 +155,8 @@ def display_available():
         return False, "no display (DISPLAY is not set)"
     if _probe is None:
         try:
-            r = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, text=True,
+            helper = str(Path(__file__).with_name("gl_context.py"))
+            r = subprocess.run([sys.executable, "-c", _PROBE, helper], capture_output=True, text=True,
                                errors="replace", timeout=30)
             lines = r.stderr.strip().splitlines()
             _probe = (True, "") if r.returncode == 0 else (False, lines[-1] if lines else f"probe exit {r.returncode}")

@@ -1,4 +1,5 @@
 # PyEngine - 2D/3D game engine
+from . import log as _log  # noqa: F401  (applies PYENGINE_LOG_LEVEL before other modules)
 from .component import (
     Component,
     InspectorField,

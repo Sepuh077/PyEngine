@@ -12,6 +12,7 @@ import importlib
 from typing import Dict, Optional, Type, TypeVar, Callable
 
 from engine.component import Component
+from engine.log import log_ignored
 
 T = TypeVar("T", bound=Component)
 
@@ -160,7 +161,7 @@ def resolve_component_class(module_name: str, class_name: str) -> Type[Component
                 import pkgutil
                 names = [m.name for m in pkgutil.iter_modules(importlib.import_module(parent).__path__)] if parent else []
             except Exception:
-                pass
+                log_ignored("component_registry: list modules")
             raise ModuleNotFoundError(f"{exc.msg} (needed for component '{cls_name}')."
                                       + (_err.hint(leaf, names, "Modules there") if names else
                                          " Make sure the project folder is on sys.path."), name=exc.name) from None

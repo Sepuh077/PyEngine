@@ -22,6 +22,7 @@ Example::
 from __future__ import annotations
 
 import json
+from engine.log import log_ignored
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -186,7 +187,7 @@ class ShaderMaterial(Material):
                 elif pt == PropertyType.SAMPLER2D:
                     pass  # Texture binding handled by the renderer
             except Exception:
-                pass  # Uniform mismatch — ignore silently
+                log_ignored("shader_material: uniform mismatch")
 
     # =====================================================================
     # Serialization

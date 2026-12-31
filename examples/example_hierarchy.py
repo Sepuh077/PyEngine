@@ -6,7 +6,7 @@ position, rotation, and scale from their parents.
 Controls:
   Arrow Keys - Move parent object (Left/Right = X, Up/Down = Z)
   Q/E - Rotate parent around Y axis
-n  A/D - Rotate parent around X axis
+  A/D - Rotate parent around X axis
   W/S - Rotate parent around Z axis
   SPACE - Toggle auto-rotation
   R - Reset all transforms
@@ -46,12 +46,18 @@ class HierarchyScene(Scene3D):
         self.child2.transform.parent = self.parent_obj.transform
         self.add_object(self.child2)
         
-        # Child 3: Orbiting diagonally
-        self.child3 = GameObject()
+        # Child 3: Particles that follow the parent
+        self.child3 = GameObject("LocalParticles")
         self.child3.add_component(ParticleSystem(is_local=True, color=Color.BLACK, size=0.1))
-        self.child3.add_component(ParticleSystem(is_local=False, color=Color.WHITE, size=0.1))
         self.child3.transform.parent = self.parent_obj.transform
         self.add_object(self.child3)
+
+        # World-space particles at the same spot. A GameObject holds only one
+        # ParticleSystem, so the second one gets its own child object.
+        self.child3_trail = GameObject("WorldParticles")
+        self.child3_trail.add_component(ParticleSystem(is_local=False, color=Color.WHITE, size=0.1))
+        self.child3_trail.transform.parent = self.child3.transform
+        self.add_object(self.child3_trail)
         
         # Grandchild: Child of child1 (nested hierarchy)
         self.grandchild = create_sphere(radius=0.2, position=(0.8, 0, 0), color=Color.CYAN)
@@ -144,7 +150,7 @@ if __name__ == "__main__":
     print("  - Red cube: Parent object (center)")
     print("  - Green cube: Child orbiting on X axis")
     print("  - Blue cube: Child orbiting on Z axis")
-    print("  - Yellow cube: Child orbiting diagonally")
+    print("  - Particles: Children emitting in local and world space")
     print("  - Cyan sphere: Grandchild (child of green cube)")
     print()
     print("Controls:")

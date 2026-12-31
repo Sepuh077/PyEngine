@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from pathlib import Path
 
+from engine.log import log_ignored
+
 # Qt / engine imports are resolved via the host EditorWindow module namespace
 # when methods run; keep light imports here for type names used at definition time.
 try:
@@ -75,7 +77,7 @@ class SceneIoMixin:
             cam = data.get("camera", {})
             if "zoom" in cam or "orthographic_size" in cam:
                 return "2d"
-        except Exception:
+        except (OSError, ValueError, RecursionError, AttributeError, TypeError):
             pass
         # Default to 3D for unknown / unreadable files
         return "3d"
@@ -225,6 +227,7 @@ class SceneIoMixin:
                 ])
                 world = (corners @ model)[:, :3]  # row-vector model matrix
             except Exception:
+                log_ignored("editor.scene_io: mesh bounds")
                 continue
             lo = np.minimum(lo, world.min(axis=0))
             hi = np.maximum(hi, world.max(axis=0))

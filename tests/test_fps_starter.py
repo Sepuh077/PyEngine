@@ -145,7 +145,8 @@ def test_scene_meshes_and_models_load(fps_project):
         assert mesh.mesh is not None and len(mesh.mesh.vertices) > 0, obj.name
     pistol = _by_name(scene, "Viewmodel Pistol").get_component(Object3D)
     assert pistol._source_type == "file"
-    assert pistol._uses_texture is False
+    assert pistol._uses_texture is True
+    assert np.allclose(pistol._get_flattened_geometry()[2][:, :3], 1.0)
     colors = np.asarray(pistol.mesh.visual.vertex_colors)[:, :3]
     assert colors.max() > 0
     assert len(np.unique(colors, axis=0)) > 1

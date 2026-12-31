@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import pygame
 
 from engine import events as _ev
+from engine.log import log_ignored
 from . import gamepad as _gp
 from .input import Input
 from .keys import Keys
@@ -697,12 +698,12 @@ def _search_roots():
         if root:
             roots.append(str(root))
     except Exception:
-        pass
+        log_ignored("input.actions: project root")
     try:
         from engine.resources import Resources
         roots.append(str(Resources.get_assets_path()))
     except Exception:
-        pass
+        log_ignored("input.actions: assets path")
     if getattr(sys, "_MEIPASS", None):
         roots.append(sys._MEIPASS)
     if sys.argv and sys.argv[0]:

@@ -27,7 +27,10 @@ _standalone_probe_cache: Optional[Tuple[bool, str]] = None
 
 # Child script: exit 0 if a tiny OpenGL window + ModernGL context works.
 # Kept as a string so we do not need a separate file on disk.
-_PROBE_SCRIPT = r"""
+_GL_CONTEXT_HELPER = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine", "gl_context.py"
+)
+_PROBE_SCRIPT = f"GL_CONTEXT_HELPER = {_GL_CONTEXT_HELPER!r}\n" + r"""
 import os
 import sys
 
@@ -51,6 +54,8 @@ last = None
 for flags in flag_sets:
     try:
         pygame.init()
+        import runpy
+        runpy.run_path(GL_CONTEXT_HELPER)["request_gl_context"](pygame)
         pygame.display.set_mode((64, 64), flags)
         try:
             ctx = moderngl.create_context(require=330)
@@ -262,18 +267,39 @@ def has_display() -> bool:
     return ok
 
 
-def require_display() -> None:
-    """Skip only if a real OpenGL window cannot be opened."""
+def window_tests_required() -> bool:
+    """True when PYENGINE_REQUIRE_WINDOW_TESTS=1 turns GL skips into failures.
+
+    Use it in CI where OpenGL is expected to work, so a broken window setup
+    cannot pass as a list of skipped tests.
+    """
+    return os.environ.get("PYENGINE_REQUIRE_WINDOW_TESTS", "").lower() in (
+        "1", "true", "yes",
+    )
+
+
+def skip_or_fail(reason: str) -> None:
+    """Skip a test that lacks a display or OpenGL, or fail it when required."""
     import pytest
 
+    if window_tests_required():
+        pytest.fail(f"{reason} (PYENGINE_REQUIRE_WINDOW_TESTS is set)", pytrace=False)
+    pytest.skip(reason)
+
+
+def require_display() -> None:
+    """Skip only if a real OpenGL window cannot be opened.
+
+    With PYENGINE_REQUIRE_WINDOW_TESTS=1 the test fails instead.
+    """
     if _skip_requested():
-        pytest.skip("PYENGINE_SKIP_WINDOW_TESTS is set")
+        skip_or_fail("PYENGINE_SKIP_WINDOW_TESTS is set")
 
     # Always re-prepare: earlier tests may have set dummy video or quit pygame
     prepare_for_gl_window()
     ok, reason = probe_display(force_reprobe=True)
     if not ok:
-        pytest.skip(reason or "display / OpenGL unavailable")
+        skip_or_fail(reason or "display / OpenGL unavailable")
 
 
 def make_window3d(width: int = 320, height: int = 240, title: str = "PyEngine test"):

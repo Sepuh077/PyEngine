@@ -221,8 +221,10 @@ class LanShooterScene(Scene3D):
         player_name: str = "Player",
         max_clients: int = 7,
         enable_discovery: bool = True,
+        bind_host: str = "0.0.0.0",
     ) -> None:
         super().__init__()
+        self.bind_host = bind_host
         self.mode = mode  # "host" or "client"
         self.host_ip = host_ip
         self.port = port
@@ -519,6 +521,7 @@ class LanShooterScene(Scene3D):
 
         if self.mode == "host":
             addr = self.net.start_host(
+                host=self.bind_host,
                 port=self.port,
                 max_clients=self.max_clients,
                 snapshot_rate=20,
@@ -946,6 +949,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     group.add_argument("--join", metavar="IP", help="Join the host at this IP address")
     group.add_argument("--discover", action="store_true", help="Find a LAN host and join it")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Game UDP port")
+    parser.add_argument("--bind", default="0.0.0.0", metavar="IP",
+                        help="Host: address to listen on (127.0.0.1 for this computer only)")
     parser.add_argument("--discovery-port", type=int, default=DEFAULT_DISCOVERY_PORT)
     parser.add_argument("--name", default="Player", help="Your player name")
     parser.add_argument("--max-clients", type=int, default=7, help="Host: max remote players")
@@ -969,20 +974,23 @@ def main(argv: Optional[List[str]] = None) -> None:
     print("WASD move | Mouse look | LMB fire | R reload | 1-4/Scroll switch | Space jump | C crouch | Esc quit")
     window = Window3D(1024, 640, "PyEngine - LAN Shooter", vsync=False)
     window.shadows_enabled = False
-    window.show_scene(
-        LanShooterScene(
-            mode=mode,
-            host_ip=host_ip,
-            port=port,
-            discovery_port=args.discovery_port,
-            player_name=args.name,
-            max_clients=args.max_clients,
-            enable_discovery=not args.no_discovery,
-        )
+    scene = LanShooterScene(
+        mode=mode,
+        host_ip=host_ip,
+        port=port,
+        discovery_port=args.discovery_port,
+        player_name=args.name,
+        max_clients=args.max_clients,
+        enable_discovery=not args.no_discovery,
+        bind_host=args.bind,
     )
     try:
+        window.show_scene(scene)
         window.run(0)
     finally:
+        net = getattr(scene, "net", None)
+        if net is not None:
+            net.stop()
         _set_mouse_captured(False)
 
 

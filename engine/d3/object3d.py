@@ -9,6 +9,8 @@ from engine.gameobject import GameObject
 from trimesh.visual.texture import TextureVisuals
 from engine.types import ColorType
 from engine.graphics.material import Material, LitMaterial
+from engine.graphics.textures import ModelTexture, build_model_texture, generate_uvs, to_rgba8
+from engine.log import log_ignored
 
 if TYPE_CHECKING:
     import moderngl
@@ -41,11 +43,64 @@ def _resolve_model_path(filename: str) -> str:
         else:
             candidates.append(os.path.join(str(assets), norm))
     except Exception:
-        pass
+        log_ignored("object3d: model search roots")
     for cand in candidates:
         if os.path.exists(cand):
             return cand
     return filename
+
+
+try:
+    import importlib.util as _ilu
+    _HAS_SCIPY = _ilu.find_spec("scipy") is not None
+except (ImportError, ValueError):
+    _HAS_SCIPY = False
+
+
+def _compute_vertex_normals(mesh) -> np.ndarray:
+    """Angle-weighted vertex normals in NumPy, matching trimesh without scipy."""
+    count = len(mesh.vertices)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    normals = np.asarray(mesh.face_normals, dtype=np.float64)
+    angles = np.asarray(mesh.face_angles, dtype=np.float64)
+    ok = (normals * normals).sum(axis=1) > 0.5
+    faces, normals, angles = faces[ok], normals[ok], angles[ok]
+    idx = faces.ravel()
+    w = angles.ravel()
+    if not w.all():
+        total = np.bincount(idx, weights=w, minlength=count)
+        w = np.where(total[idx] > 0.0, w, 1.0)
+    weighted = np.repeat(normals, 3, axis=0) * w[:, None]
+    out = np.stack([np.bincount(idx, weights=weighted[:, i], minlength=count) for i in range(3)], axis=1)
+    length = np.linalg.norm(out, axis=1, keepdims=True)
+    return np.where(length > 1e-13, out / np.maximum(length, 1e-13), 0.0)
+
+
+def _vertex_normals(mesh):
+    """Vertex normals of a mesh. Without scipy, trimesh logs a traceback and falls
+    back to a slow loop, so compute and store them here instead."""
+    if not _HAS_SCIPY and isinstance(mesh, trimesh.Trimesh) and len(mesh.faces):
+        cache = getattr(mesh, "_cache", None)
+        cached = cache.cache.get("vertex_normals") if hasattr(cache, "cache") else None
+        if cached is None or len(cached) != len(mesh.vertices):
+            mesh.vertex_normals = _compute_vertex_normals(mesh)
+    return mesh.vertex_normals
+
+
+def _material_image(material):
+    img = getattr(material, "baseColorTexture", None)
+    if img is None:
+        img = getattr(material, "image", None)
+    return img
+
+
+def _rgba_factor(value) -> np.ndarray:
+    c = np.asarray(value, dtype=np.float32).reshape(-1)
+    if c.size and c.max() > 1.0:
+        c = c / 255.0
+    if c.size == 3:
+        c = np.append(c, 1.0).astype(np.float32)
+    return c[:4] if c.size >= 4 else np.ones(4, dtype=np.float32)
 
 
 class Object3D(Component):
@@ -110,6 +165,8 @@ class Object3D(Component):
     def load(self, filename: str):
         # Load with trimesh for full support including colors
         self._load_with_trimesh(_resolve_model_path(filename))
+        if getattr(self, "_gl_texture", None) is not None:
+            self._gl_texture = None
         self._loaded_uses_texture = bool(self._uses_texture)
         # Post-processing
         self._post_process_geometry(filename)
@@ -133,7 +190,10 @@ class Object3D(Component):
             self._local_radius = np.linalg.norm(self.mesh.vertices, axis=1).max()
 
             # Ensure normals (trimesh computes lazily on .vertex_normals access)
-            _ = self.mesh.vertex_normals
+            _ = _vertex_normals(self.mesh)
+            if getattr(self, "_source_type", None) == "primitive" and getattr(self, "_primitive_type", None) == "sphere":
+                # Sphere size comes from the transform; only the detail level changes the mesh.
+                geometry_name = f"primitive_sphere_{int((self._primitive_params or {}).get('subdivisions', 2))}"
             self._mesh_key = ("geom", geometry_name)
             self._bounds_cache = None
             self._transform_dirty = True
@@ -152,14 +212,20 @@ class Object3D(Component):
                 from engine.resources import Resources
                 places.append(os.path.join(str(Resources.get_assets_path()), str(filename)))
             except Exception:
-                pass
+                log_ignored("object3d: asset path lookup")
             msg = (f"Model file not found: {filename} ({exc})."
                    + _err.file_hint(filename, places, (".obj", ".glb", ".gltf", ".fbx", ".stl", ".ply", ".dae")))
             if isinstance(exc, FileNotFoundError):
                 raise FileNotFoundError(exc.errno or 2, msg, str(filename)) from None
             raise ValueError(msg) from None
 
+        parts = None
         if isinstance(loaded, trimesh.Scene):
+            if not _HAS_SCIPY:
+                for g in loaded.geometry.values():
+                    _vertex_normals(g)
+            if len(loaded.geometry) > 1 or len(loaded.graph.nodes_geometry) > 1:
+                parts = [g for g in loaded.dump() if isinstance(g, trimesh.Trimesh) and len(g.faces)]
             dumped = loaded.dump(concatenate=True)
             if dumped is None or (hasattr(dumped, "__len__") and len(dumped) == 0):
                 geometries = list(loaded.geometry.values())
@@ -178,6 +244,9 @@ class Object3D(Component):
         self._uv = None
 
         if not hasattr(mesh, "visual"):
+            return
+
+        if parts and len(parts) > 1 and self._load_multipart_texture(mesh, parts):
             return
 
         visual = mesh.visual
@@ -200,36 +269,24 @@ class Object3D(Component):
         if isinstance(visual, TextureVisuals):
             material = visual.material
             uv = visual.uv
-            img = (
-                getattr(material, "baseColorTexture", None)
-                or getattr(material, "image", None)
-            )
+            img = _material_image(material)
 
             if img is not None and uv is not None:
-                # Check if texture is valid (not a placeholder with all same color or transparent)
-                img_arr = np.array(img)
+                img_arr = to_rgba8(img)
                 is_valid_texture = self._is_valid_texture(img_arr)
 
-                # Always generate vertex colors from texture for fallback
+                # Baked vertex colors stay on the mesh for CPU-side users and as a fallback.
                 self._generate_vertex_colors_from_texture(mesh, img_arr, uv)
 
-                # Only use texture rendering if it's valid and has transparency needs
-                # glTF defaults an unset alphaMode to OPAQUE. trimesh reports
-                # that unset value as None. Opaque textures are already baked
-                # into vertex colours, so sampling them again would darken them.
-                alpha_mode = getattr(material, "alphaMode", None) or "OPAQUE"
-                if str(alpha_mode).upper() in ("MASK", "BLEND") and is_valid_texture:
+                uv = np.asarray(uv, dtype=np.float32)
+                if is_valid_texture and len(uv) in (len(mesh.vertices), len(mesh.faces) * 3):
+                    tex, tint = self._prepare_model_image(material, img_arr)
+                    built = build_model_texture([(tex, uv, np.tile(tint, (len(mesh.vertices), 1)))])
                     self._uses_texture = True
-                    if img_arr.ndim == 2:
-                        img_arr = np.stack([img_arr] * 3, axis=2)
-                    img_float = img_arr.astype(np.float32) / 255.0
-                    if img_float.shape[2] == 3:
-                        img_float = np.pad(img_float, ((0, 0), (0, 0), (0, 1)), constant_values=1.0)
-                    self._texture_image = img_float
-                    self._uv = uv
+                    self._texture_image = built[0]
+                    self._uv = built[1]
                 return
 
-        # Simple material fallback
         material = getattr(visual, 'material', None)
         if material is not None:
             # Try various material color attributes
@@ -251,6 +308,71 @@ class Object3D(Component):
             colors = np.full((len(mesh.vertices), 4), base, dtype=np.float32)
             mesh.visual.vertex_colors = colors
 
+    @staticmethod
+    def _prepare_model_image(material, img_arr: np.ndarray):
+        """Apply the glTF alpha mode. Returns (image, tint)."""
+        mode = str(getattr(material, "alphaMode", None) or "OPAQUE").upper()
+        img = img_arr.copy()
+        if mode == "MASK":
+            cutoff = getattr(material, "alphaCutoff", None)
+            cutoff = 0.5 if cutoff is None else float(cutoff)
+            img[..., 3] = np.where(img[..., 3] >= cutoff * 255.0, 255, 0)
+        elif mode != "BLEND":
+            img[..., 3] = 255  # glTF ignores texture alpha on opaque materials
+        factor = getattr(material, "baseColorFactor", None)
+        tint = np.ones(4, dtype=np.float32) if factor is None else _rgba_factor(factor)
+        if mode != "BLEND":
+            tint = tint.copy()
+            tint[3] = 1.0
+        return img, tint
+
+    def _load_multipart_texture(self, mesh, parts) -> bool:
+        """Give a merged multi-part model one shared texture or atlas."""
+        if sum(len(p.vertices) for p in parts) != len(mesh.vertices):
+            return False
+        entries, baked, any_tex = [], [], False
+        cache = {}
+        for p in parts:
+            n = len(p.vertices)
+            visual = p.visual
+            material = getattr(visual, "material", None)
+            img = _material_image(material) if isinstance(visual, TextureVisuals) else None
+            uv = getattr(visual, "uv", None)
+            entry = None
+            if img is not None and uv is not None and len(uv) == n:
+                key = id(material)
+                if key not in cache:
+                    arr = to_rgba8(img)
+                    cache[key] = (arr, self._prepare_model_image(material, arr) if self._is_valid_texture(arr) else None)
+                arr, prepared = cache[key]
+                uv = np.asarray(uv, dtype=np.float32)
+                h, w = arr.shape[:2]
+                xs = np.clip(((uv[:, 0] % 1.0) * (w - 1)).astype(int), 0, w - 1)
+                ys = np.clip(((1 - uv[:, 1] % 1.0) * (h - 1)).astype(int), 0, h - 1)
+                colors = arr[ys, xs].astype(np.float32) / 255.0
+                colors[:, 3] = 1.0
+                if prepared is not None:
+                    entry = (prepared[0], uv, np.tile(prepared[1], (n, 1)))
+                    any_tex = True
+            elif material is not None:
+                base = getattr(material, "main_color", None)
+                colors = np.tile(_rgba_factor([1.0, 1.0, 1.0, 1.0] if base is None else base), (n, 1))
+            elif getattr(visual, "kind", None) in ("vertex", "face"):
+                colors = np.asarray(visual.vertex_colors, dtype=np.float32) / 255.0
+            else:
+                colors = np.ones((n, 4), dtype=np.float32)
+            baked.append(colors)
+            entries.append(entry or (None, None, colors))
+        if not any_tex:
+            return False
+        built = build_model_texture(entries)
+        if built is None:
+            return False
+        mesh.visual = trimesh.visual.ColorVisuals(mesh=mesh, vertex_colors=np.vstack(baked))
+        self._uses_texture = True
+        self._texture_image, self._uv = built
+        return True
+
     def _is_valid_texture(self, img_arr: np.ndarray) -> bool:
         """Check if a texture is valid (not a placeholder or empty)."""
         if img_arr is None or img_arr.size == 0:
@@ -262,6 +384,9 @@ class Object3D(Component):
         else:
             pixels = img_arr.reshape(-1)
 
+        if len(pixels) > 65536:
+            # A sample is enough to tell a real image from a flat placeholder.
+            pixels = pixels[:: max(1, len(pixels) // 65536)]
         unique_pixels = np.unique(pixels, axis=0)
 
         # If only 1-2 unique colors and one is transparent, it's likely a placeholder
@@ -426,6 +551,19 @@ class Object3D(Component):
         h = hashlib.blake2b(digest_size=16)
         h.update(self.mesh.vertices.tobytes())
         h.update(self.mesh.faces.tobytes())
+        # Everything uploaded to the GPU belongs in the key, or meshes that differ
+        # only in colors, UVs or normals would share one vertex buffer.
+        visual = getattr(self.mesh, "visual", None)
+        kind = getattr(visual, "kind", None)
+        h.update(repr((self._source_type == "primitive", kind)).encode())
+        if kind in ("vertex", "face"):
+            h.update(np.asarray(visual.vertex_colors).tobytes())
+        for extra in (getattr(visual, "uv", None), getattr(self, "_uv", None),
+                      getattr(getattr(self, "_texture_image", None), "tint", None),
+                      _vertex_normals(self.mesh)):
+            h.update(b"|")
+            if extra is not None:
+                h.update(np.asarray(extra).tobytes())
         self._mesh_key = ("geom", h.hexdigest())
         return self._mesh_key
     
@@ -488,46 +626,40 @@ class Object3D(Component):
         # Flatten using trimesh data (ensures correct colors from visual)
         faces = self.mesh.faces
         flat_vertices = self.mesh.vertices[faces.flatten()]
-        flat_normals = self.mesh.vertex_normals[faces.flatten()]
+        flat_normals = _vertex_normals(self.mesh)[faces.flatten()]
         
         # Get colors from trimesh visual (fixed extraction + normalize 0-255->0-1)
         visual = self.mesh.visual
-        if self._source_type == "primitive":
-            # Primitives use white vertex colors so material base_color controls appearance
-            # (trimesh assigns default gray 0.4 vertex colors which would tint the result)
+        idx = faces.flatten()
+        tex = getattr(self, "_texture_image", None)
+        tint = tex.tint if isinstance(tex, ModelTexture) and getattr(self, "_uses_texture", False) else None
+        if tint is not None and len(tint) == len(self.mesh.vertices):
+            # The texture supplies the color; multiplying in the baked copy would darken it.
+            flat_colors = tint[idx]
+        elif self._source_type == "primitive":
             flat_colors = np.ones((len(flat_vertices), 4), dtype=np.float32)
         elif hasattr(visual, "vertex_colors") and visual.vertex_colors is not None:
-            # Use per-vertex colors, repeat for face corners
-            flat_colors = visual.vertex_colors[faces.flatten()].astype(np.float32)
+            flat_colors = visual.vertex_colors[idx].astype(np.float32)
             if flat_colors.max() > 1.0:
                 flat_colors /= 255.0
         else:
-            # Default white
             flat_colors = np.ones((len(flat_vertices), 4), dtype=np.float32)
-        
-        # UVs from visual
-        if hasattr(visual, "uv") and visual.uv is not None:
-            uv = visual.uv
-            # UV layout: per-vertex or per-face-corner
-            if len(uv) == len(self.mesh.vertices):
-                flat_uvs = uv[faces.flatten()]
-            elif len(uv) == len(faces) * 3:
-                flat_uvs = uv
-            else:
-                flat_uvs = np.zeros((len(flat_vertices), 2), dtype=np.float32)
+
+        uv = getattr(visual, "uv", None)
+        own_uv = getattr(self, "_uv", None)
+        if own_uv is not None and (uv is None or tint is not None):
+            uv = own_uv
+        if uv is not None and len(uv) == len(self.mesh.vertices):
+            flat_uvs = uv[idx]
+        elif uv is not None and len(uv) == len(faces) * 3:
+            flat_uvs = uv
+        elif uv is not None:
+            flat_uvs = np.zeros((len(flat_vertices), 2), dtype=np.float32)
         else:
-            # Fallback to _uv for compatibility
-            if hasattr(self, "_uv") and self._uv is not None:
-                uv = self._uv
-                if len(uv) == len(self.mesh.vertices):
-                    flat_uvs = uv[faces.flatten()]
-                elif len(uv) == len(faces) * 3:
-                    flat_uvs = uv
-                else:
-                    flat_uvs = np.zeros((len(flat_vertices), 2), dtype=np.float32)
-            else:
-                flat_uvs = np.zeros((len(flat_vertices), 2), dtype=np.float32)
-            
+            # Box or sphere mapping, so a material color_map works on any mesh.
+            spherical = getattr(self, "_primitive_type", None) == "sphere"
+            flat_uvs = generate_uvs(flat_vertices, flat_normals, spherical)
+
         return flat_vertices, flat_normals, flat_colors, flat_uvs
 
     # =========================================================================
@@ -624,8 +756,9 @@ def create_sphere(radius: float = 1.0,
     obj._primitive_params = {"radius": radius, "subdivisions": subdivisions}
     
     mesh = trimesh.creation.icosphere(subdivisions=subdivisions, radius=1.0)
+    mesh.vertex_normals = np.asarray(mesh.vertices, dtype=np.float64)  # unit sphere
     obj.mesh = mesh
-    obj._post_process_geometry(f"primitive_sphere_1")
+    obj._post_process_geometry(f"primitive_sphere_{subdivisions}")
     return go
 
 def create_plane(width: float = 10.0, 

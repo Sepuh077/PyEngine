@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any, List, Optional, Callable, Dict
 import copy
 
+from engine.log import log_ignored
+
 
 class Command(ABC):
     """Base class for all undoable commands."""
@@ -94,7 +96,7 @@ class AddGameObjectCommand(Command):
         if hasattr(self.gameobject, '_prefab'):
             try:
                 delattr(self.gameobject, '_prefab')
-            except Exception:
+            except AttributeError:
                 pass
         
         self.editor._scene.remove_object(self.gameobject)
@@ -229,7 +231,7 @@ class DeleteGameObjectCommand(Command):
             if hasattr(instance, '_prefab'):
                 try:
                     delattr(instance, '_prefab')
-                except Exception:
+                except AttributeError:
                     pass
             
             return instance
@@ -349,7 +351,7 @@ class DeleteComponentCommand(Command):
                     if not callable(val):
                         state['attributes'][attr] = copy.deepcopy(val)
                 except Exception:
-                    pass
+                    log_ignored("editor.undo: snapshot attribute")
         return state
     
     def undo(self) -> None:
@@ -365,7 +367,7 @@ class DeleteComponentCommand(Command):
                 try:
                     setattr(new_component, attr, copy.deepcopy(val))
                 except Exception:
-                    pass
+                    log_ignored("editor.undo: restore attribute")
             
             self.gameobject.add_component(new_component)
             self.component = new_component  # Update reference
@@ -404,7 +406,7 @@ class FieldChangeCommand(Command):
             try:
                 return v.to_tuple()
             except Exception:
-                pass
+                log_ignored("editor.undo: to_tuple")
         # Common iterables -> tuple (covers Vector3/2 that are iterable, numpy arrays for small sizes, etc.)
         if isinstance(v, (list, tuple)):
             return tuple(v)
@@ -417,7 +419,7 @@ class FieldChangeCommand(Command):
                     if all(isinstance(x, (int, float)) for x in t):
                         return t
             except Exception:
-                pass
+                log_ignored("editor.undo: freeze iterable")
         return v
     
     def execute(self) -> None:

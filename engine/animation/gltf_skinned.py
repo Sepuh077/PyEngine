@@ -326,6 +326,7 @@ def load_skinned_model(path: str, *, include_unskinned: bool = True) -> SkinnedM
     skeleton.roots = roots
 
     primitives: List[SkinnedPrimitive] = []
+    prepared: dict = {}
     meshes = js.get("meshes", [])
     for ni, nd in enumerate(nodes):
         if "mesh" not in nd:
@@ -357,7 +358,9 @@ def load_skinned_model(path: str, *, include_unskinned: bool = True) -> SkinnedM
                 if c0.shape[1] == 3:
                     c0 = np.hstack([c0, np.ones((count, 1))])
                 colors *= c0
+            base_colors = None
             if texture is not None and uvs is not None:
+                base_colors = colors.astype(np.float32)
                 colors *= _sample_texture(texture, uvs)
 
             joints = None
@@ -391,6 +394,19 @@ def load_skinned_model(path: str, *, include_unskinned: bool = True) -> SkinnedM
                 joints=joints,
                 weights=weights,
             ))
+            if base_colors is not None:
+                mat = js["materials"][prim["material"]]
+                mode = str(mat.get("alphaMode", "OPAQUE")).upper()
+                key = (id(texture), mode, mat.get("alphaCutoff", 0.5))
+                if key not in prepared:
+                    img = np.clip(np.rint(texture * 255.0), 0, 255).astype(np.uint8)
+                    if mode == "MASK":
+                        img[..., 3] = np.where(img[..., 3] >= float(key[2]) * 255.0, 255, 0)
+                    elif mode != "BLEND":
+                        img[..., 3] = 255
+                    prepared[key] = img
+                primitives[-1].texture = prepared[key]
+                primitives[-1].base_colors = base_colors
 
     clips: Dict[str, SkeletalClip] = {}
     for ai, anim in enumerate(js.get("animations", [])):

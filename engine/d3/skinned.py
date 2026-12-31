@@ -12,6 +12,7 @@ from engine.component import Time
 from engine.d3.object3d import Object3D, _resolve_model_path
 from engine.animation.gltf_skinned import SkinnedModel, load_skinned_model
 from engine.animation.skeleton import SkeletalPlayer, skin_normals, skin_positions, transform_points
+from engine.log import log_ignored
 
 _MODEL_CACHE: Dict[str, SkinnedModel] = {}
 _INSTANCE_COUNTER = [0]
@@ -37,6 +38,24 @@ def character_asset(name: str) -> str:
         models = sorted(f for f in os.listdir(ASSET_DIR) if f.lower().endswith((".glb", ".gltf")))
         _err.warn(_err.unknown("bundled character", name, models), "assets")
     return path
+
+
+def _model_texture(model):
+    """Shared GPU texture and UVs for a skinned model, or None."""
+    if hasattr(model, "_gpu_texture"):
+        return model._gpu_texture
+    from engine.graphics.textures import build_model_texture
+    parts = []
+    for prim in model.primitives:
+        tex = getattr(prim, "texture", None)
+        if tex is None:
+            parts.append((None, None, prim.colors))
+        else:
+            uv = np.array(prim.uvs, dtype=np.float32)
+            uv[:, 1] = 1.0 - uv[:, 1]  # glTF v points down
+            parts.append((tex, uv, prim.base_colors))
+    model._gpu_texture = build_model_texture(parts) if parts else None
+    return model._gpu_texture
 
 
 class SkinnedMesh3D(Object3D):
@@ -183,7 +202,7 @@ class SkinnedMesh3D(Object3D):
         try:
             mesh.visual.vertex_colors = self._skin_colors
         except Exception:
-            pass
+            log_ignored("skinned: vertex colors")
         self._trimesh = mesh
         self._local_min = pos.min(axis=0)
         self._local_max = pos.max(axis=0)
@@ -192,6 +211,13 @@ class SkinnedMesh3D(Object3D):
         self._transform_dirty = True
         self._mesh_key = ("skinned", self._instance_id, os.path.basename(model.source))
         self._uses_texture = False
+        self._texture_image = None
+        self._gl_texture = None
+        built = _model_texture(model)
+        if built is not None:
+            self._texture_image, self._skin_uvs = built
+            self._skin_colors = built[0].tint
+            self._uses_texture = True
         self._flat = np.zeros((len(self._corners), 12), dtype=np.float32)
         self._flat[:, 6:10] = self._skin_colors[self._corners]
         self._flat[:, 10:12] = self._skin_uvs[self._corners]

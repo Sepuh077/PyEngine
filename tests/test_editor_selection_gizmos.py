@@ -38,7 +38,8 @@ class _Editor:
         if self.ed._window is None:
             self.ed._init_engine()
         if self.ed._window is None:
-            pytest.skip("editor engine did not start")
+            from tests.window_support import skip_or_fail
+            skip_or_fail("editor engine did not start")
         self.win = self.ed._window
 
     def pump(self, n=8):

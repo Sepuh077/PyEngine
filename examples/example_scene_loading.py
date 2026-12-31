@@ -211,6 +211,8 @@ def play_with_async_loading(scene1_path: str, scene2_path: str):
             self.is_loading = False
             self.loading_progress = 0.0
             self.status_text = "Ready"
+            # Keep the manager: its callbacks run only when poll() is called.
+            self.scene_manager = SceneManager()
             
             # Load initial scene
             self._load_scene_async(scene1_path)
@@ -247,12 +249,16 @@ def play_with_async_loading(scene1_path: str, scene2_path: str):
                 self.status_text = f"Error: {error}"
             
             # Start async loading - this returns immediately!
-            SceneManager().load_scene_async(
+            self.scene_manager.load_scene_async(
                 path,
                 on_progress=on_progress,
                 on_complete=on_complete,
                 on_error=on_error
             )
+
+        def on_update(self):
+            # Run finished-load callbacks here, on the main thread.
+            self.scene_manager.poll()
         
         def on_key_press(self, key, modifiers):
             if key == Keys.ESCAPE:

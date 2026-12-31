@@ -5,6 +5,8 @@ and helpers as the original monolithic class.
 """
 from __future__ import annotations
 
+from engine.log import log_ignored
+
 # Qt / engine imports are resolved via the host EditorWindow module namespace
 # when methods run; keep light imports here for type names used at definition time.
 try:
@@ -34,7 +36,7 @@ class PlayModeMixin:
                     try:
                         self._current_scriptable_object.save(self._current_scriptable_object_path)
                     except Exception:
-                        pass
+                        log_ignored("editor.play: save scriptable object")
             
             # Reload ScriptableObject assets to ensure fresh state
             from engine.scriptable_object import ScriptableObject
@@ -265,7 +267,7 @@ class PlayModeMixin:
         try:
             viewport.setFocus()
         except Exception:
-            pass
+            log_ignored("editor.play: focus viewport")
         self._sync_play_cursor()
 
     def _end_play_cursor(self) -> None:
@@ -306,12 +308,12 @@ class PlayModeMixin:
         self._play_warp_target = target
         try:
             self._camera_control["last_mouse_pos"] = target
-        except Exception:
+        except (AttributeError, TypeError):
             pass
         try:
             QtGui.QCursor.setPos(viewport.mapToGlobal(center))
         except Exception:
-            pass
+            log_ignored("editor.play: warp mouse")
 
     def _lock_play_mouse(self) -> None:
         if self._play_cursor_locked:
@@ -320,7 +322,7 @@ class PlayModeMixin:
         try:
             self._viewport.grabMouse()
         except Exception:
-            pass
+            log_ignored("editor.play: grab mouse")
         self._warp_play_mouse_to_center()
 
     def _unlock_play_mouse(self) -> None:
@@ -333,7 +335,7 @@ class PlayModeMixin:
         try:
             self._viewport.releaseMouse()
         except Exception:
-            pass
+            log_ignored("editor.play: release mouse")
 
     def _sync_play_cursor(self) -> None:
         """Mirror the game's cursor request onto the Qt play viewport."""
@@ -420,7 +422,7 @@ class PlayModeMixin:
                     if getattr(comp, "_captured", False):
                         comp.set_mouse_captured(False)
                 except Exception:
-                    pass
+                    log_ignored("editor.play: release script cursor")
             Input._mouse_delta = (0, 0)
         self._restore_editor_cursor()
 
@@ -461,13 +463,13 @@ class PlayModeMixin:
                 if not getattr(comp, "_captured", False):
                     comp.set_mouse_captured(True)
             except Exception:
-                pass
+                log_ignored("editor.play: recapture script cursor")
         self._play_captured_scripts = []
         Input._mouse_delta = (0, 0)
         try:
             self._viewport.setFocus()
         except Exception:
-            pass
+            log_ignored("editor.play: refocus viewport")
         self._sync_play_cursor()
 
     def _play_cursor_is_released(self) -> bool:

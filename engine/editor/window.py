@@ -27,6 +27,7 @@ from engine.d3 import (
 )
 
 from engine.d3.physics import Rigidbody3D, BoxCollider3D, CapsuleCollider3D, SphereCollider3D
+from engine.log import log_ignored
 # Backward compat aliases for internal use
 Rigidbody = Rigidbody3D
 BoxCollider = BoxCollider3D
@@ -224,7 +225,7 @@ class EditorWindow(
             try:
                 self._end_play_cursor()
             except Exception:
-                pass
+                log_ignored("editor: end play cursor on close")
 
         # Restore stdout/stderr before closing
         if hasattr(self, '_console_widget') and self._console_widget:
@@ -675,7 +676,7 @@ class EditorWindow(
                                         if val is not None:
                                             setattr(new_component, attr_name, val)
                                 except Exception:
-                                    pass
+                                    log_ignored("editor: copy component field")
                     
                     obj.add_component(new_component)
                     
@@ -695,7 +696,7 @@ class EditorWindow(
                             cmd._was_added = True
                             commands.append(cmd)
                     except Exception:
-                        pass
+                        log_ignored("editor: deep copy component")
         
         # Record all commands as composite for single undo
         if commands and hasattr(self, '_undo_manager') and self._undo_manager:
@@ -1119,7 +1120,7 @@ class EditorWindow(
                     and obj is self):
                 self._release_play_cursor(forward_escape=False)
         except Exception:
-            pass
+            log_ignored("editor: play mode event filter")
         return super().eventFilter(obj, event)
 
     def _deselect_all(self) -> None:
@@ -1308,7 +1309,7 @@ class EditorWindow(
                         if go:
                             go.transform.rotation = (0.0, 0.0, 0.0)
                     except Exception:
-                        pass
+                        log_ignored("editor: reset camera rotation on press")
                 self._camera_control['panning'] = True
                 self._camera_control['last_mouse_pos'] = (event.pos().x(), event.pos().y())
                 if 'orbiting' in self._camera_control:
@@ -1717,7 +1718,7 @@ class EditorWindow(
                     if go:
                         go.transform.rotation = (0.0, 0.0, 0.0)
                 except Exception:
-                    pass
+                    log_ignored("editor: reset camera rotation on update")
             if hasattr(self._editor_camera, "set_screen_size"):
                 self._editor_camera.set_screen_size(self._window.width, self._window.height)
             self._viewport.update()
@@ -1823,7 +1824,7 @@ class EditorWindow(
                 if hasattr(self._editor_camera, "set_screen_size"):
                     self._editor_camera.set_screen_size(self._window.width, self._window.height)
             except Exception:
-                pass
+                log_ignored("editor: set 2D camera screen size")
 
         # Initialize position from any cam data if present on the scene cam
         if main_cam and isinstance(main_cam, _Cam2D):
@@ -2556,7 +2557,7 @@ class EditorWindow(
                         0.0,
                     )
                 except Exception:
-                    pass
+                    log_ignored("editor: place new 2D camera")
                 name = "Camera"
         else:
             # ── 3D primitives ──
@@ -3421,7 +3422,7 @@ class EditorWindow(
                             if old_value != new_value:
                                 undo_commands.append(FieldChangeCommand(self, comp, field_name, old_value, new_value))
                     except Exception:
-                        pass
+                        log_ignored("editor: multi-selection field change")
                     break
         
         # Add undo commands to stack - wrap multiple in CompositeCommand for single undo
@@ -5909,7 +5910,7 @@ class EditorWindow(
                 if extra_form.count() > 0:
                     main_layout.addLayout(extra_form)
         except Exception:
-            pass
+            log_ignored("editor: extra Object2D fields")
 
         return box
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from pathlib import Path
 
+from engine.log import log_ignored
+
 # Qt / engine imports are resolved via the host EditorWindow module namespace
 # when methods run; keep light imports here for type names used at definition time.
 try:
@@ -51,7 +53,7 @@ class ScriptComponentsMixin:
                 for class_name in matches:
                     scripts.append((py_file, class_name))
                     
-            except Exception:
+            except (OSError, ValueError):
                 # Skip files that can't be read
                 continue
         
@@ -200,7 +202,7 @@ class {class_name}(Script):
                         module = existing_module
                         break
                     except Exception:
-                        pass
+                        log_ignored("editor.scripts: reload module")
                 module_name = f"{base_module_name}_{counter}"
                 counter += 1
             else:

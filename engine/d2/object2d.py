@@ -5,6 +5,7 @@ import numpy as np
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING, Union
 
 from engine.component import Component, InspectorField
+from engine.log import log_ignored
 from engine.types.vector2 import Vector2
 from engine.types.color import Color, ColorType
 
@@ -207,7 +208,7 @@ class Object2D(Component):
                 if val not in (None, ""):
                     return val
         except Exception:
-            pass
+            log_ignored("object2d: read sprite field")
         # Fallback to any legacy storage
         return getattr(self, "_sprite_path", None) or getattr(self, "_inspector_sprite", None)
 

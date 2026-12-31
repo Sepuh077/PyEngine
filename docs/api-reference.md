@@ -56,6 +56,7 @@ Attributes: `light`, `enable_instancing`, `enable_culling`, `fog_enabled`, `fog_
 - `move_object(obj, delta)`: Move an object by delta.
 - `show_scene(scene, start_components=True)`: Switch to a different scene.
 - `project_point(world_pos)`: Project a 3D world position to screen space.
+- `screen_ray(x, y)`: Return the world-space (origin, direction) ray through screen pixel (x, y).
 - `setup()`: Called once when the application starts.
 - `draw_collider(obj, color=(0, 1, 0), line_width=1.0)`
 
@@ -254,6 +255,7 @@ Attributes: `is_main`, `viewport`, `position`, `target`, `forward`, `right`, `up
 - `move_forward(distance)`: Move camera forward.
 - `move_right(distance)`: Move camera right.
 - `move_up(distance)`: Move camera up.
+- `screen_ray(x, y, width=None, height=None)`: Return the world-space (origin, direction) ray through a screen pixel.
 
 ### Light3D(color=(1.0, 1.0, 1.0), intensity=1.0)
 
@@ -269,7 +271,7 @@ Fields: `ambient=0.2`, `cast_shadows=True`, `shadow_resolution=1024`, `shadow_di
 
 Attributes: `direction`
 
-- `point_from(position, target=(0, 0, 0))`: Set fallback light to point from a position towards a target.
+- `point_from(position, target=(0, 0, 0))`: Aim the light from a position towards a target.
 
 ### PointLight3D(color=(1.0, 1.0, 1.0), intensity=1.0, range=50.0, cast_shadows=True, shadow_resolution=512, shadow_bias=0.001, shadow_near=0.1, shadow_far=50.0)
 
@@ -279,7 +281,7 @@ Fields: `range=50.0`, `cast_shadows=True`, `shadow_resolution=512`, `shadow_bias
 
 Attributes: `position`, `x`, `y`, `z`
 
-### Material(color=Color.WHITE, alpha=1.0)
+### Material(color=Color.WHITE, alpha=1.0, color_map=None)
 
 `from engine.d3 import Material`. Base class for all materials.
 
@@ -288,29 +290,29 @@ Attributes: `color`
 - `save(path)`: Save this material to a .mat3d file.
 - `classmethod load(path)`: Load a material from a .mat3d file.
 
-### UnlitMaterial(color=Color.WHITE, alpha=1.0)
+### UnlitMaterial(color=Color.WHITE, alpha=1.0, color_map=None)
 
 `from engine.d3 import UnlitMaterial`, extends `Material`. Material that ignores lighting and is always visible with its color.
 
-### LitMaterial(color=Color.WHITE, alpha=1.0, metallic=0.0, roughness=0.5, ao=1.0, normal_map=None, mra_map=None, normal_scale=1.0)
+### LitMaterial(color=Color.WHITE, alpha=1.0, metallic=0.0, roughness=0.5, ao=1.0, normal_map=None, mra_map=None, normal_scale=1.0, color_map=None)
 
 `from engine.d3 import LitMaterial`, extends `Material`. Physically-inspired lit material (GGX PBR-lite in the default pipeline).
 
 Attributes: `metallic`, `roughness`, `ao`, `normal_map`, `mra_map`, `normal_scale`
 
-### EmissiveMaterial(color=Color.WHITE, alpha=1.0, intensity=1.0)
+### EmissiveMaterial(color=Color.WHITE, alpha=1.0, intensity=1.0, color_map=None)
 
 `from engine.d3 import EmissiveMaterial`, extends `Material`. Material that glows and ignores lights around it.
 
 Attributes: `intensity`
 
-### TransparentMaterial(color=Color.WHITE, alpha=0.5, metallic=0.0, roughness=0.5)
+### TransparentMaterial(color=Color.WHITE, alpha=0.5, metallic=0.0, roughness=0.5, color_map=None)
 
 `from engine.d3 import TransparentMaterial`, extends `Material`. Material with explicit alpha transparency (lit with alpha blend).
 
 Attributes: `metallic`, `roughness`, `ao`
 
-### PBRMaterial(color=Color.WHITE, alpha=1.0, metallic=0.0, roughness=0.5, ao=1.0, normal_map=None, mra_map=None, normal_scale=1.0)
+### PBRMaterial(color=Color.WHITE, alpha=1.0, metallic=0.0, roughness=0.5, ao=1.0, normal_map=None, mra_map=None, normal_scale=1.0, color_map=None)
 
 `from engine.d3 import PBRMaterial`, extends `LitMaterial`. Explicit PBR material (same shader path as LitMaterial with metallic/roughness).
 

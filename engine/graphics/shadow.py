@@ -363,6 +363,114 @@ class OmnidirectionalShadowMap:
         self.framebuffers = []
 
 
+class PointShadowAtlas:
+    """All point light shadow faces in one depth texture.
+
+    OpenGL 3.3 guarantees only 16 fragment samplers, so the six faces of every
+    shadow-casting point light share a single sampler. Each light owns a 3x2
+    block of tiles; blocks are laid out two per row.
+    """
+
+    COLS = 3
+    ROWS = 2
+
+    def __init__(self, ctx: 'moderngl.Context', resolution: int = 512, slots: int = 1):
+        self.ctx = ctx
+        self.slots = max(1, min(int(slots), MAX_SHADOW_LIGHTS))
+        self.blocks_x = 1 if self.slots == 1 else 2
+        self.blocks_y = 1 if self.slots <= 2 else 2
+        limit = int(ctx.info.get('GL_MAX_TEXTURE_SIZE', 4096) or 4096)
+        tiles = max(self.COLS * self.blocks_x, self.ROWS * self.blocks_y)
+        self.requested_resolution = int(resolution)
+        self.resolution = max(16, min(int(resolution), limit // tiles))
+        self.width = self.resolution * self.COLS * self.blocks_x
+        self.height = self.resolution * self.ROWS * self.blocks_y
+        self.depth_texture = ctx.depth_texture((self.width, self.height))
+        self.depth_texture.compare_func = '<='
+        self.depth_texture.filter = (moderngl.NEAREST, moderngl.NEAREST)
+        self.depth_texture.repeat_x = False
+        self.depth_texture.repeat_y = False
+        self.framebuffer = ctx.framebuffer(depth_attachment=self.depth_texture)
+
+    def fits(self, resolution: int, slots: int) -> bool:
+        return self.requested_resolution == int(resolution) and self.slots >= slots
+
+    def tile_origin(self, slot: int, face: int) -> Tuple[int, int]:
+        """Lower-left pixel of one face tile."""
+        col = (slot % 2) * self.COLS + face % self.COLS
+        row = (slot // 2) * self.ROWS + face // self.COLS
+        return col * self.resolution, row * self.resolution
+
+    def tile_rect(self, slot: int) -> Tuple[float, float, float, float]:
+        """(u, v, du, dv) of a light's first tile in atlas UV space."""
+        x, y = self.tile_origin(slot, 0)
+        return (x / self.width, y / self.height,
+                self.resolution / self.width, self.resolution / self.height)
+
+    def clear(self):
+        self.framebuffer.use()
+        self.ctx.scissor = None
+        self.ctx.clear(depth=1.0)
+
+    def use(self, location: int = 9):
+        self.depth_texture.use(location=location)
+
+    def release(self):
+        if self.framebuffer is not None:
+            self.framebuffer.release()
+            self.framebuffer = None
+        if self.depth_texture is not None:
+            self.depth_texture.release()
+            self.depth_texture = None
+
+
+class AtlasPointShadowMap(OmnidirectionalShadowMap):
+    """One point light's six faces, rendered into a PointShadowAtlas slot."""
+
+    def __init__(self, atlas: PointShadowAtlas, slot: int, near: float = 0.1, far: float = 50.0):
+        self.atlas = atlas
+        self.slot = slot
+        self.ctx = atlas.ctx
+        self.resolution = atlas.resolution
+        self.near = near
+        self.far = far
+        self.depth_textures = []
+        self.framebuffers = []
+        self._prev_viewport = None
+        self._prev_fbo = None
+        self._light_position = np.array([0.0, 0.0, 0.0])
+        self._projection = self._calculate_perspective_projection()
+        self._view_matrices = []
+
+    def begin(self):
+        self._prev_viewport = self.ctx.viewport
+        self._prev_fbo = self.ctx.detect_framebuffer()
+        self.atlas.framebuffer.use()
+
+    def begin_face(self, face_index: int):
+        x, y = self.atlas.tile_origin(self.slot, face_index)
+        rect = (x, y, self.resolution, self.resolution)
+        self.ctx.viewport = rect
+        self.ctx.scissor = rect
+        self.ctx.clear(depth=1.0)
+
+    def end_face(self):
+        self.ctx.scissor = None
+
+    def end(self):
+        self.ctx.scissor = None
+        super().end()
+
+    def use(self, location: int = 9):
+        self.atlas.use(location)
+
+    def get_depth_texture(self, face_index: int):
+        return self.atlas.depth_texture
+
+    def release(self):
+        pass  # the atlas owns the GPU resources
+
+
 def calculate_point_light_shadow_matrices(
     light_position: np.ndarray,
     near: float = 0.1,

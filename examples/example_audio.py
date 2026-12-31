@@ -2,22 +2,44 @@
 Example: Audio system in PyEngine
 Demonstrates AudioClip, AudioSource, AudioListener, and 3D spatial audio.
 """
-import sys
+import importlib.util
 import os
+import sys
+import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-# Generate test sounds if they don't exist yet
-SOUNDS_DIR = Path(__file__).resolve().parent / "sounds"
-if not SOUNDS_DIR.exists():
-    import subprocess
-    subprocess.run(
-        [sys.executable, str(Path(__file__).resolve().parent / "generate_test_sounds.py")],
-        check=True,
-    )
+_temp_sounds = None
+
+
+def _load_generator():
+    spec = importlib.util.spec_from_file_location("generate_test_sounds", HERE / "generate_test_sounds.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def sounds_dir() -> Path:
+    """Folder with the test sounds.
+
+    Uses examples/sounds/ when generate_test_sounds.py has filled it.
+    Otherwise the sounds are made in a temporary folder that is removed on exit.
+    """
+    global _temp_sounds
+    if _temp_sounds is not None:
+        return Path(_temp_sounds.name)
+    generator = _load_generator()
+    ready = Path(generator.OUTPUT_DIR)
+    if all((ready / name).is_file() for name in generator.SOUND_FILES):
+        return ready
+    _temp_sounds = tempfile.TemporaryDirectory(prefix="pyengine_sounds_", ignore_cleanup_errors=True)
+    generator.generate(_temp_sounds.name)
+    return Path(_temp_sounds.name)
+
 
 from engine.d3 import (
     Window3D, Scene3D, GameObject, Time,
@@ -35,7 +57,7 @@ class AudioScene(Scene3D):
         super().setup()
 
         # -- load clips ------------------------------------------------------
-        snd = str(SOUNDS_DIR)
+        snd = str(sounds_dir())
         self.clip_440 = AudioClip.load(os.path.join(snd, "tone_440hz.wav"))
         self.clip_660 = AudioClip.load(os.path.join(snd, "tone_660hz.wav"))
         self.clip_square = AudioClip.load(os.path.join(snd, "square_220hz.wav"))
@@ -139,7 +161,8 @@ class AudioScene(Scene3D):
         self.draw_text("Audio Example", 10, 10, Color.WHITE, 20)
         self.draw_text("[M] toggle music   [SPACE] play SFX   [C] cycle clip", 10, 36, Color.YELLOW, 14)
         self.draw_text("[P] play/stop 3D cube   [A/D] orbit   [W/S] zoom", 10, 54, Color.YELLOW, 14)
-        playing_clip = self._clip_list[self._current_clip_idx].file_path.split("/")[-1]
+        playing_clip = self._clip_list[self._current_clip_idx].file_path
+        playing_clip = os.path.basename(playing_clip)
         self.draw_text(f"Current SFX clip: {playing_clip}", 10, 76, Color.CYAN, 14)
 
     # -- input ---------------------------------------------------------------

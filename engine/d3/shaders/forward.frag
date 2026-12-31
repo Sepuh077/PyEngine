@@ -45,43 +45,23 @@ uniform sampler2DShadow shadow_map0;
 uniform sampler2DShadow shadow_map1;
 uniform sampler2DShadow shadow_map2;
 uniform sampler2DShadow shadow_map3;
-uniform sampler2DShadow point_shadow_face0;
-uniform sampler2DShadow point_shadow_face1;
-uniform sampler2DShadow point_shadow_face2;
-uniform sampler2DShadow point_shadow_face3;
-uniform sampler2DShadow point_shadow_face4;
-uniform sampler2DShadow point_shadow_face5;
-uniform sampler2DShadow point_shadow_s1_face0;
-uniform sampler2DShadow point_shadow_s1_face1;
-uniform sampler2DShadow point_shadow_s1_face2;
-uniform sampler2DShadow point_shadow_s1_face3;
-uniform sampler2DShadow point_shadow_s1_face4;
-uniform sampler2DShadow point_shadow_s1_face5;
-uniform sampler2DShadow point_shadow_s2_face0;
-uniform sampler2DShadow point_shadow_s2_face1;
-uniform sampler2DShadow point_shadow_s2_face2;
-uniform sampler2DShadow point_shadow_s2_face3;
-uniform sampler2DShadow point_shadow_s2_face4;
-uniform sampler2DShadow point_shadow_s2_face5;
-uniform sampler2DShadow point_shadow_s3_face0;
-uniform sampler2DShadow point_shadow_s3_face1;
-uniform sampler2DShadow point_shadow_s3_face2;
-uniform sampler2DShadow point_shadow_s3_face3;
-uniform sampler2DShadow point_shadow_s3_face4;
-uniform sampler2DShadow point_shadow_s3_face5;
+// Every point light face lives in one atlas (3x2 tiles per light).
+uniform sampler2DShadow point_shadow_atlas;
+uniform vec4 point_shadow_rect[4]; // per slot: uv origin and size of the first tile
+
+// Directional lights. Light 0 uses light_dir / light_color above.
+#define MAX_EXTRA_DIR_LIGHTS 3
+uniform int light_shadow_slot;
+uniform int num_extra_dir_lights;
+uniform vec3 extra_dir_dirs[MAX_EXTRA_DIR_LIGHTS];
+uniform vec3 extra_dir_colors[MAX_EXTRA_DIR_LIGHTS];
+uniform int extra_dir_shadow_slot[MAX_EXTRA_DIR_LIGHTS];
+
 uniform int num_shadow_lights;
-uniform int shadow_light_type0;
-uniform int shadow_light_type1;
-uniform int shadow_light_type2;
-uniform int shadow_light_type3;
 uniform vec3 shadow_light_position0;
 uniform vec3 shadow_light_position1;
 uniform vec3 shadow_light_position2;
 uniform vec3 shadow_light_position3;
-uniform vec3 shadow_light_dir0;
-uniform vec3 shadow_light_dir1;
-uniform vec3 shadow_light_dir2;
-uniform vec3 shadow_light_dir3;
 uniform float shadow_bias0;
 uniform float shadow_bias1;
 uniform float shadow_bias2;
@@ -119,7 +99,7 @@ mat3 cotangent_frame(vec3 N, vec3 p, vec2 uv) {
     vec3 dp1perp = cross(N, dp1);
     vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
+    float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
     return mat3(T * invmax, B * invmax, N);
 }
 
@@ -177,38 +157,6 @@ vec2 get_point_shadow_uv(vec3 dir, int face) {
     return uv * 0.5 + 0.5;
 }
 
-float sample_point_face(int slot, int face, vec2 uv, float depth) {
-    if (slot == 0) {
-        if (face == 0) return texture(point_shadow_face0, vec3(uv, depth));
-        if (face == 1) return texture(point_shadow_face1, vec3(uv, depth));
-        if (face == 2) return texture(point_shadow_face2, vec3(uv, depth));
-        if (face == 3) return texture(point_shadow_face3, vec3(uv, depth));
-        if (face == 4) return texture(point_shadow_face4, vec3(uv, depth));
-        return texture(point_shadow_face5, vec3(uv, depth));
-    } else if (slot == 1) {
-        if (face == 0) return texture(point_shadow_s1_face0, vec3(uv, depth));
-        if (face == 1) return texture(point_shadow_s1_face1, vec3(uv, depth));
-        if (face == 2) return texture(point_shadow_s1_face2, vec3(uv, depth));
-        if (face == 3) return texture(point_shadow_s1_face3, vec3(uv, depth));
-        if (face == 4) return texture(point_shadow_s1_face4, vec3(uv, depth));
-        return texture(point_shadow_s1_face5, vec3(uv, depth));
-    } else if (slot == 2) {
-        if (face == 0) return texture(point_shadow_s2_face0, vec3(uv, depth));
-        if (face == 1) return texture(point_shadow_s2_face1, vec3(uv, depth));
-        if (face == 2) return texture(point_shadow_s2_face2, vec3(uv, depth));
-        if (face == 3) return texture(point_shadow_s2_face3, vec3(uv, depth));
-        if (face == 4) return texture(point_shadow_s2_face4, vec3(uv, depth));
-        return texture(point_shadow_s2_face5, vec3(uv, depth));
-    } else {
-        if (face == 0) return texture(point_shadow_s3_face0, vec3(uv, depth));
-        if (face == 1) return texture(point_shadow_s3_face1, vec3(uv, depth));
-        if (face == 2) return texture(point_shadow_s3_face2, vec3(uv, depth));
-        if (face == 3) return texture(point_shadow_s3_face3, vec3(uv, depth));
-        if (face == 4) return texture(point_shadow_s3_face4, vec3(uv, depth));
-        return texture(point_shadow_s3_face5, vec3(uv, depth));
-    }
-}
-
 float calculate_point_shadow(int slot, vec3 lightPos, float biasBase, float farPlane, vec3 normal) {
     vec3 lightToFrag = frag_position - lightPos;
     float current_depth = length(lightToFrag);
@@ -220,44 +168,41 @@ float calculate_point_shadow(int slot, vec3 lightPos, float biasBase, float farP
     float NdotL = max(dot(normal, -sample_dir), 0.0);
     float bias = biasBase + current_depth * 0.003 * (1.0 - NdotL);
     float depth = (current_depth - bias) / farPlane;
-    // 3x3 soft PCF in UV
+
+    vec4 rect = point_shadow_rect[slot];
+    vec2 origin = rect.xy + vec2(float(face % 3), float(face / 3)) * rect.zw;
+    vec2 texel = 1.0 / vec2(textureSize(point_shadow_atlas, 0));
+    vec2 lo = origin + texel * 0.5;
+    vec2 hi = origin + rect.zw - texel * 0.5;
+    vec2 center = origin + proj * rect.zw;
     float shadow = 0.0;
-    vec2 texel = vec2(1.0 / 512.0); // approx; actual size varies
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            shadow += sample_point_face(slot, face, proj + vec2(float(x), float(y)) * texel, depth);
+            vec2 uv = clamp(center + vec2(float(x), float(y)) * texel, lo, hi);
+            shadow += texture(point_shadow_atlas, vec3(uv, depth));
         }
     }
     shadow /= 9.0;
     return 1.0 - shadow;
 }
 
-float directional_shadow_factor(vec3 normal) {
-    float dir_shadow = 0.0;
-    int dir_shadow_count = 0;
-    if (num_shadow_lights > 0 && shadow_light_type0 == 0) {
-        dir_shadow += sample_dir_shadow(shadow_map0, frag_light_space_pos[0], normal,
-            normalize(-shadow_light_dir0), shadow_bias0, shadow_normal_bias0);
-        dir_shadow_count++;
-    }
-    if (num_shadow_lights > 1 && shadow_light_type1 == 0) {
-        dir_shadow += sample_dir_shadow(shadow_map1, frag_light_space_pos[1], normal,
-            normalize(-shadow_light_dir1), shadow_bias1, shadow_normal_bias1);
-        dir_shadow_count++;
-    }
-    if (num_shadow_lights > 2 && shadow_light_type2 == 0) {
-        dir_shadow += sample_dir_shadow(shadow_map2, frag_light_space_pos[2], normal,
-            normalize(-shadow_light_dir2), shadow_bias2, shadow_normal_bias2);
-        dir_shadow_count++;
-    }
-    if (num_shadow_lights > 3 && shadow_light_type3 == 0) {
-        dir_shadow += sample_dir_shadow(shadow_map3, frag_light_space_pos[3], normal,
-            normalize(-shadow_light_dir3), shadow_bias3, shadow_normal_bias3);
-        dir_shadow_count++;
-    }
-    if (dir_shadow_count > 0) {
-        return min(dir_shadow / float(dir_shadow_count), 1.0);
-    }
+float point_shadow_for(int i, vec3 normal) {
+    if (!shadows_enabled || !receive_shadows) return 0.0;
+    int slot = point_light_shadow_slot[i];
+    if (slot == 0) return calculate_point_shadow(0, shadow_light_position0, shadow_bias0, shadow_far0, normal);
+    if (slot == 1) return calculate_point_shadow(1, shadow_light_position1, shadow_bias1, shadow_far1, normal);
+    if (slot == 2) return calculate_point_shadow(2, shadow_light_position2, shadow_bias2, shadow_far2, normal);
+    if (slot == 3) return calculate_point_shadow(3, shadow_light_position3, shadow_bias3, shadow_far3, normal);
+    return 0.0;
+}
+
+// Shadow amount for one directional light; L points towards the light.
+float dir_shadow_for(int slot, vec3 normal, vec3 L) {
+    if (!shadows_enabled || !receive_shadows || slot < 0 || slot >= num_shadow_lights) return 0.0;
+    if (slot == 0) return sample_dir_shadow(shadow_map0, frag_light_space_pos[0], normal, L, shadow_bias0, shadow_normal_bias0);
+    if (slot == 1) return sample_dir_shadow(shadow_map1, frag_light_space_pos[1], normal, L, shadow_bias1, shadow_normal_bias1);
+    if (slot == 2) return sample_dir_shadow(shadow_map2, frag_light_space_pos[2], normal, L, shadow_bias2, shadow_normal_bias2);
+    if (slot == 3) return sample_dir_shadow(shadow_map3, frag_light_space_pos[3], normal, L, shadow_bias3, shadow_normal_bias3);
     return 0.0;
 }
 
@@ -342,10 +287,7 @@ void main() {
         result_color = albedo.rgb * emissive_intensity;
     } else {
         vec3 dir_L = normalize(-light_dir);
-        float dir_shadow = 0.0;
-        if (shadows_enabled && receive_shadows && num_shadow_lights > 0) {
-            dir_shadow = directional_shadow_factor(normal);
-        }
+        float dir_shadow = dir_shadow_for(light_shadow_slot, normal, dir_L);
 
         if (material_type == 4 || material_type == 1) {
             // PBR-lite for Lit (1) and explicit PBR (4)
@@ -353,6 +295,11 @@ void main() {
             vec3 lo = vec3(0.0);
             vec3 radiance = light_color * (1.0 - dir_shadow);
             lo += pbr_light(normal, view_dir, dir_L, radiance, albedo.rgb, metal, rough);
+            for (int i = 0; i < num_extra_dir_lights; ++i) {
+                vec3 L = normalize(-extra_dir_dirs[i]);
+                float sh = dir_shadow_for(extra_dir_shadow_slot[i], normal, L);
+                lo += pbr_light(normal, view_dir, L, extra_dir_colors[i] * (1.0 - sh), albedo.rgb, metal, rough);
+            }
 
             for (int i = 0; i < num_point_lights; ++i) {
                 vec3 light_vec = point_light_positions[i] - frag_position;
@@ -361,14 +308,7 @@ void main() {
                     vec3 L = normalize(light_vec);
                     float att = 1.0 - (distance / point_light_ranges[i]);
                     att = att * att;
-                    float pl_shadow = 0.0;
-                    if (shadows_enabled && receive_shadows) {
-                        int slot = point_light_shadow_slot[i];
-                        if (slot == 0) pl_shadow = calculate_point_shadow(0, shadow_light_position0, shadow_bias0, shadow_far0, normal);
-                        else if (slot == 1) pl_shadow = calculate_point_shadow(1, shadow_light_position1, shadow_bias1, shadow_far1, normal);
-                        else if (slot == 2) pl_shadow = calculate_point_shadow(2, shadow_light_position2, shadow_bias2, shadow_far2, normal);
-                        else if (slot == 3) pl_shadow = calculate_point_shadow(3, shadow_light_position3, shadow_bias3, shadow_far3, normal);
-                    }
+                    float pl_shadow = point_shadow_for(i, normal);
                     vec3 pr = point_light_colors[i] * point_light_intensities[i] * att * (1.0 - pl_shadow);
                     lo += pbr_light(normal, view_dir, L, pr, albedo.rgb, metal, rough);
                 }
@@ -381,6 +321,13 @@ void main() {
             vec3 half_dir = normalize(dir_L + view_dir);
             float spec = pow(max(dot(normal, half_dir), 0.0), shininess);
             vec3 specular_light = light_color * spec * specular_color * (1.0 - dir_shadow);
+            for (int i = 0; i < num_extra_dir_lights; ++i) {
+                vec3 L = normalize(-extra_dir_dirs[i]);
+                vec3 c = extra_dir_colors[i] * (1.0 - dir_shadow_for(extra_dir_shadow_slot[i], normal, L));
+                diffuse_light += c * max(dot(normal, L), 0.0) * (1.0 - ambient);
+                float s = pow(max(dot(normal, normalize(L + view_dir)), 0.0), shininess);
+                specular_light += c * s * specular_color;
+            }
 
             for (int i = 0; i < num_point_lights; ++i) {
                 vec3 light_vec = point_light_positions[i] - frag_position;
@@ -390,14 +337,7 @@ void main() {
                     float pl_diffuse = max(dot(normal, pl_dir), 0.0);
                     float attenuation = 1.0 - (distance / point_light_ranges[i]);
                     attenuation *= attenuation;
-                    float pl_shadow = 0.0;
-                    if (shadows_enabled && receive_shadows) {
-                        int slot = point_light_shadow_slot[i];
-                        if (slot == 0) pl_shadow = calculate_point_shadow(0, shadow_light_position0, shadow_bias0, shadow_far0, normal);
-                        else if (slot == 1) pl_shadow = calculate_point_shadow(1, shadow_light_position1, shadow_bias1, shadow_far1, normal);
-                        else if (slot == 2) pl_shadow = calculate_point_shadow(2, shadow_light_position2, shadow_bias2, shadow_far2, normal);
-                        else if (slot == 3) pl_shadow = calculate_point_shadow(3, shadow_light_position3, shadow_bias3, shadow_far3, normal);
-                    }
+                    float pl_shadow = point_shadow_for(i, normal);
                     float shade = (1.0 - pl_shadow);
                     diffuse_light += point_light_colors[i] * pl_diffuse * point_light_intensities[i] * attenuation * shade;
                     vec3 pl_half = normalize(pl_dir + view_dir);

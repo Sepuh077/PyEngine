@@ -14,6 +14,8 @@ import weakref
 import moderngl
 import numpy as np
 
+from engine.log import log_ignored
+
 _SKIN_VERTEX = """
 #version 330 core
 in vec3 in_position;
@@ -178,5 +180,5 @@ class GpuSkin:
                 try:
                     obj.release()
                 except Exception:
-                    pass
+                    log_ignored("gpu_skin: release")
                 setattr(self, name, None)

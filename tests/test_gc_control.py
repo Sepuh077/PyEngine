@@ -6,7 +6,7 @@ import pytest
 
 from engine import GCController, collect_now, freeze_scene, get_gc_stats
 from engine.gc_control import get_active_controller
-from tests.window_support import has_display, make_window3d, safe_close
+from tests.window_support import make_window3d, require_display, safe_close
 
 
 def _make_cycle():
@@ -127,8 +127,9 @@ def test_public_collect_now_and_get_gc_stats():
             gc.disable()
 
 
-@pytest.mark.skipif(not has_display(), reason="OpenGL display unavailable")
+@pytest.mark.window
 def test_window3d_gc_integration_and_restore():
+    require_display()
     from engine.d3 import Scene3D, Window3D
     was_enabled = gc.isenabled()
     gc.enable()
@@ -153,8 +154,9 @@ def test_window3d_gc_integration_and_restore():
             gc.disable()
 
 
-@pytest.mark.skipif(not has_display(), reason="OpenGL display unavailable")
+@pytest.mark.window
 def test_window3d_manage_gc_false():
+    require_display()
     from engine.d3 import Window3D
     from tests.window_support import prepare_for_gl_window
     was_enabled = gc.isenabled()

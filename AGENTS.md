@@ -11,7 +11,7 @@ Guide for coding agents working in the PyEngine repository. PyEngine is a Python
 | Path | Contents |
 |------|----------|
 | `engine/` | Core: `gameobject.py`, `component.py`, `scene.py`, `transform.py`, `window_base.py`, `events.py`, `cli.py` |
-| `engine/d3/` | 3D renderer (`window.py`), `scene.py`, `object3d.py`, `camera.py`, `weapon.py`, `health.py`, `crosshair.py`, `skinned.py` |
+| `engine/d3/` | 3D window (`window.py`), renderer parts in `render/`, collision step in `physics/world_step.py`, `scene.py`, `object3d.py`, `camera.py`, `weapon.py`, `health.py`, `crosshair.py`, `skinned.py` |
 | `engine/d3/physics/` | Colliders, rigidbodies, raycasts, `character.py` |
 | `engine/d2/` | 2D stack |
 | `engine/input/` | Raw `Input`, `actions.py`, `presets.py`, gamepads |
@@ -200,6 +200,8 @@ if hit is not None:
 - HTML UI ignores the mouse while the cursor is locked. Release the cursor when opening a menu.
 - Use `transform.scale_xyz = (x, y, z)` for non-uniform scale. `transform.scale` reads back a single number.
 - Don't stack thin coplanar meshes for decals; they z-fight. Keep `camera.near` as large as you can.
+- Aim a directional light with `light.direction = (x, y, z)`; y must be negative to light floors. Texture a material with `LitMaterial(color_map="path.png")`.
+- To pick what is under the mouse, use `scene.raycast_closest(*window.screen_ray(x, y))`.
 - Keep game logic off wall-clock time (`time.time()`) and use `Time.delta_time`, so test runs are repeatable.
 
 ## Run and verify
@@ -259,7 +261,7 @@ with GameHarness(MyScene(), render=False) as game:
 
 ## Changing the engine
 
-- Run tests: `python -m pytest tests/ -q`. CI covers Python 3.10 to 3.12, with `PYENGINE_PURE_PYTHON=1` (no Cython) and `PYENGINE_SKIP_WINDOW_TESTS=1` (no OpenGL window).
+- Run tests: `python -m pytest tests/ -q`. CI covers Python 3.10 to 3.12, with `PYENGINE_PURE_PYTHON=1` (no Cython) and `PYENGINE_SKIP_WINDOW_TESTS=1` (no OpenGL window). `PYENGINE_REQUIRE_WINDOW_TESTS=1` turns a missing OpenGL window into a failure. Linux CI sets `PYENGINE_REQUIRE_WINDOW_TESTS=1`, which fails instead of skipping when no window opens. Every `examples/example_*.py` is smoke-tested by `tests/test_examples_smoke.py`.
 - Mark tests that need a real window with `@pytest.mark.window` and use the `window3d` fixture. Prefer `GameHarness(..., render=False)` for gameplay tests.
 - Keep Python 3.10 compatibility. Read and write text as UTF-8 and keep console output safe for Windows cp1252.
 - Hot paths in `window_base.py`, `gameobject.py` and physics have Cython equivalents. Keep behavior identical in both modes and avoid per-frame allocations.

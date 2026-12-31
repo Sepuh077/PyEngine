@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from engine.gameobject import GameObject
+from engine.log import log_ignored
 
 
 class FileIconView(QtWidgets.QListView):
@@ -761,7 +762,7 @@ class {type_name}(ScriptableObject):
                 for class_name in matches:
                     if class_name not in found_types:
                         found_types.append((py_file, class_name))
-            except Exception:
+            except (OSError, ValueError):
                 continue
         
         if found_types:
@@ -791,7 +792,7 @@ class {type_name}(ScriptableObject):
                             import importlib
                             importlib.reload(module)
                         except Exception:
-                            pass
+                            log_ignored("editor.project_browser: reload module")
                     else:
                         spec = importlib.util.spec_from_file_location(module_name, str(file_path))
                         if spec and spec.loader:

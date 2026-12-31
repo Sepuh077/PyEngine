@@ -13,7 +13,7 @@ PyEngine is a beginner-friendly **2D/3D game engine for Python**, inspired by [A
 </tr>
 </table>
 
-**Status:** Alpha (`0.1.0`) · **License:** [MIT](LICENSE) · **Python:** 3.10–3.12
+**Status:** Alpha (`0.1.0`) · **License:** [MIT](LICENSE) · **Python:** 3.10–3.12 (tested)
 
 **Guides:** [Core workflow](docs/core-workflow.md) · [Weapons & combat](docs/weapons-combat.md) · [HTML UI](docs/html-ui.md) · [Input actions](docs/input-actions.md) · [Gameplay events](docs/gameplay-events.md) · [API reference](docs/api-reference.md) · [Guide for coding agents](AGENTS.md)
 
@@ -30,7 +30,7 @@ python -m pytest tests/ -q
 | Area | Highlights |
 |------|------------|
 | **API** | Arcade-like `Window` / `Scene` style; `GameObject` + `Component` / `Script` |
-| **Rendering** | ModernGL (OpenGL 3.3+), materials, custom GLSL, shadows, multi-camera viewports, instancing |
+| **Rendering** | ModernGL (OpenGL 3.3+), materials, textures, custom GLSL, multiple lights with shadows, multi-camera viewports, instancing |
 | **2D & 3D** | Parallel stacks (`engine.d2` / `engine.d3`): sprites, cameras, physics, scenes |
 | **Scripts** | Unity-like lifecycle: `awake` / `start` / `fixed_update` / `update` / `late_update` (empty hooks are **not** called) |
 | **Physics** | Colliders, rigidbodies, friction/bounce materials, continuous collision, raycasts, collider groups |
@@ -48,7 +48,7 @@ python -m pytest tests/ -q
 
 ## Requirements
 
-- **Python 3.10–3.12** (3.13+ not supported yet — pygame/packaging gaps)
+- **Python 3.10–3.12** is tested in CI. Newer versions are not blocked by the installer and may work, but they are untested and can need `pygame-ce` where official pygame wheels are missing.
 - A working **OpenGL** driver (for games and window tests)
 - Optional: C compiler for Cython acceleration when installing from source
 
@@ -59,8 +59,8 @@ python -m pytest tests/ -q
 ### From source (recommended for development)
 
 ```bash
-git clone https://github.com/Sepuh077/3D-engine.git
-cd 3D-engine
+git clone https://github.com/Sepuh077/PyEngine.git
+cd PyEngine
 python -m venv venv
 
 # Windows
@@ -688,6 +688,9 @@ python -m pytest tests/ -q
 - **Window integration tests** (`tests/test_window_integration.py`, mark `window`) open a small OpenGL window, tick a few frames, and close it.
   - They **run by default** when a real GL context can be created (normal desktop Windows/Linux/macOS).
   - They **skip** only if GL cannot open, or if you set `PYENGINE_SKIP_WINDOW_TESTS=1` (headless CI).
+  - Set `PYENGINE_REQUIRE_WINDOW_TESTS=1` to fail instead of skip when GL cannot open. Linux CI uses this. macOS CI runs the window tests as an advisory step.
+  - `tests/test_review_render.py` checks lights, shadows, colors and textures in rendered pictures.
+- `tests/test_examples_smoke.py` runs every example for 60 frames without rendering.
   - Other tests must not leave `SDL_VIDEODRIVER=dummy` set; the suite cleans that up before window tests.
 
 ```bash
@@ -727,7 +730,7 @@ Full signatures are in the [API reference](docs/api-reference.md).
 
 ### Rendering & lights
 
-`Object3D`, `SkinnedMesh3D`, `Camera3D`, `Viewport`, `ClearFlags`, `RenderLayer`, materials (`Unlit`, `Lit`, `Specular`, `Emissive`, `Transparent`, `Skybox`), `Shader` / `ShaderMaterial`, `DirectionalLight3D`, `PointLight3D`, shadow maps.
+`Object3D`, `SkinnedMesh3D`, `Camera3D`, `Viewport`, `ClearFlags`, `RenderLayer`, materials (`Unlit`, `Lit`, `Specular`, `Emissive`, `Transparent`, `Skybox`), `Shader` / `ShaderMaterial`, `DirectionalLight3D`, `PointLight3D`, shadow maps. `camera.screen_ray(x, y)` returns the `(origin, direction)` ray under a pixel, ready for `scene.raycast_closest(*ray)`.
 
 ### Physics (3D)
 
@@ -806,6 +809,26 @@ pyengine --version              # includes Cython acceleration status
 Generated Cython ``.c`` / ``.so`` / ``.pyd`` files are gitignored; ``pip install -e .``
 compiles from ``.pyx`` when a C compiler is available.
 
+### Debug logging
+
+PyEngine logs under the `pyengine` logger and shows warnings and errors by default.
+Set `PYENGINE_LOG_LEVEL=DEBUG` (or `INFO`, `WARNING`, `ERROR`, `CRITICAL`) to see
+diagnostics, including errors that best-effort code ignores. Each of those is
+reported once, with its traceback.
+
+```bash
+# Windows PowerShell
+$env:PYENGINE_LOG_LEVEL = "DEBUG"
+python your_script.py
+
+# Linux / macOS
+PYENGINE_LOG_LEVEL=DEBUG python your_script.py
+```
+
+From code, `logging.basicConfig(level=logging.DEBUG)` works too. In engine code,
+call `log_ignored("area: what failed")` from `engine.log` instead of
+`except Exception: pass`.
+
 ---
 
 ## Performance & graphics notes
@@ -842,9 +865,14 @@ compiles from ``.pyx`` when a C compiler is available.
   per-object path), `verify_particles.py` (checks the pooled particle system
   reproduces the previous implementation), and `compare_baseline.sh`
   (measures against git HEAD).
-- **Shadows:** default directional map is 2048²; point lights cull casters by range. Soft 5×5 PCF + normal bias.
-- **Materials:** `LitMaterial` / `PBRMaterial` use GGX lighting with optional `normal_map`, `mra_map` (metal/rough/AO), `metallic`, `roughness`. `SpecularMaterial` is Blinn-Phong.
-- **Post-process** (default on): HDR target → optional SSAO/bloom → ACES tonemap + gamma + FXAA. Toggles: `post_process_enabled`, `bloom_enabled`, `ssao_enabled`, `fxaa_enabled`, `exposure`, `fog_enabled`.
+- **Shadows:** on by default (`window.shadows_enabled`, and `cast_shadows` per light). The default directional shadow map is 1024²; change it with `shadow_resolution` on the light. Directional shadows use soft 3×3 PCF with depth and normal bias (`shadow_bias`, `normal_bias`). Up to 4 lights cast shadows at once. All point light shadow faces share one texture atlas, so the renderer stays within the 16 texture units OpenGL 3.3 guarantees.
+- **Lights:** up to 4 `DirectionalLight3D` and 4 `PointLight3D` light a scene. Each directional light has its own shadow; ambient light comes from the first one. A directional light shines along its object's forward axis. Aim it with `light.direction = (0.4, -1.0, -0.3)` or `light.game_object.transform.look_at(target)`.
+- **Upgrade note:** earlier versions read the directional light's axis from the wrong side of the transform matrix, which flipped its pitch, and ignored `light.direction = ...` on attached lights. Lights that were rotated by hand to compensate now point the other way; negate their X rotation.
+- **Materials:** `LitMaterial` / `PBRMaterial` use GGX lighting with `metallic`, `roughness` and `ao`. `SpecularMaterial` is Blinn-Phong. Every built-in material takes a `color_map` (image path, PIL image or NumPy array) that is multiplied with `color`, e.g. `LitMaterial(color_map="assets/wood.png")`. Meshes without UVs, including the built-in primitives, get generated UVs.
+- **Model textures:** glTF, GLB and OBJ models, and `SkinnedMesh3D` characters, render their base color textures directly. Models with several textures are packed into one atlas. The sampled colors remain available as `mesh.visual.vertex_colors`.
+- **Normal and MRA maps:** `normal_map` (with `normal_scale`) and `mra_map` (metal/rough/AO in R/G/B) take the same kinds of input as `color_map`.
+- **Fog** (default off): set `window.fog_enabled = True` and tune `fog_color`, `fog_density`, `fog_start`, `fog_end` and `fog_mode` (`0` exponential, `1` linear).
+- **Post-process** (planned, not active): the renderer draws straight to the screen with gamma correction. The HDR path with SSAO, bloom, ACES tonemapping and FXAA exists only as unused shaders in `engine/d3/shaders/`. The `post_process_enabled`, `bloom_enabled`, `ssao_enabled`, `fxaa_enabled` and `exposure` attributes on `Window3D` are reserved for it and currently have no effect.
 - Scripts: only override the lifecycle methods you need.
 
 ---
@@ -857,7 +885,7 @@ python -m pytest tests/ -q
 python bench_cython.py
 ```
 
-Issues: [GitHub Issues](https://github.com/Sepuh077/3D-engine/issues).
+Issues: [GitHub Issues](https://github.com/Sepuh077/PyEngine/issues).
 
 ---
 

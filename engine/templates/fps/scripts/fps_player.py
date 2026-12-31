@@ -15,6 +15,7 @@ from engine.d3.physics.character import CharacterController3D
 from engine.d3.weapon import Shooter, apply_spread, hitscan
 from engine.graphics.material import UnlitMaterial
 from engine.input import Input, Keys, MouseButtons
+from engine.log import log_ignored
 
 
 def _script_named(obj, name):
@@ -87,7 +88,7 @@ class FpsPlayer(Script):
             if pygame.display.get_init() and pygame.display.get_surface() is not None:
                 pygame.mouse.get_rel()
         except Exception:
-            pass
+            log_ignored("fps_player: capture mouse")
         self._look_dx = 0.0
         self._look_dy = 0.0
 
@@ -179,7 +180,7 @@ class FpsPlayer(Script):
             if body is not None:
                 try:
                     body.velocity = (0.0, 0.0, 0.0)
-                except Exception:
+                except (AttributeError, TypeError, ValueError):
                     pass
             self._controller.late_update()
         self._dead_timer = 0.0

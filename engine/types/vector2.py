@@ -6,6 +6,8 @@ import math
 from typing import Union, Tuple, Optional, TYPE_CHECKING
 import numpy as np
 
+from engine.log import log_ignored
+
 if TYPE_CHECKING:
     from .vector3 import Vector3
 
@@ -36,7 +38,7 @@ try:
         _this = _sys.modules[__name__]
         _this.Vector2 = _CVector2
 except Exception:
-    pass
+    log_ignored("vector2: cython import")
 
 
 class Vector2:
@@ -319,7 +321,7 @@ class Vector2:
             try:
                 return Vector2(other._current())
             except Exception:
-                pass
+                log_ignored("vector2: convert proxy")
         raise TypeError(f"Unsupported type for Vector2 operation: {type(other)}")
 
     def __add__(self, other) -> 'Vector2':
@@ -520,4 +522,4 @@ try:
         from engine.cython.cy_vector2 import Vector2 as _CVector2
         Vector2 = _CVector2
 except Exception:
-    pass
+    log_ignored("vector2: cython class")

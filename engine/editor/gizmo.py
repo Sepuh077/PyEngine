@@ -12,6 +12,8 @@ from typing import List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
 
+from engine.log import log_ignored
+
 if TYPE_CHECKING:
     from engine.gameobject import GameObject
 
@@ -158,7 +160,7 @@ def _camera_forward(camera) -> np.ndarray:
         if n > 1e-9:
             return fwd / n
     except Exception:
-        pass
+        log_ignored("editor.gizmo: camera forward")
     return np.array([0.0, 0.0, -1.0])
 
 

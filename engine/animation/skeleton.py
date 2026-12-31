@@ -297,6 +297,9 @@ class SkinnedPrimitive:
         self.faces = np.asarray(faces, dtype=np.int64)
         self.joints = None if joints is None else np.asarray(joints, dtype=np.int64)
         self.weights = None if weights is None else np.asarray(weights, dtype=np.float64)
+        # Base color texture and the vertex colors without it; colors keeps the baked result.
+        self.texture = None
+        self.base_colors = None
 
     @property
     def skinned(self) -> bool:

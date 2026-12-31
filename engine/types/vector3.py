@@ -6,6 +6,8 @@ import math
 from typing import Union, Tuple, Optional, TYPE_CHECKING
 import numpy as np
 
+from engine.log import log_ignored
+
 try:
     from engine.cython import CYTHON_ENABLED
     if not CYTHON_ENABLED:
@@ -582,7 +584,7 @@ class Vector3:
             try:
                 return Vector3(other._current())
             except Exception:
-                pass
+                log_ignored("vector3: convert proxy")
         raise TypeError(f"Unsupported type for Vector3 operation: {type(other)}")
     
     def __add__(self, other: 'Vector3Like') -> 'Vector3':
@@ -841,4 +843,4 @@ try:
         if hasattr(_CVector3, "add_ip"):
             Vector3 = _CVector3
 except Exception:
-    pass
+    log_ignored("vector3: cython class")

@@ -839,7 +839,7 @@ def _copy_fps_template(project_path: Path, project_name: str) -> None:
 # ============================================================================
 
 PROJECT_VENV_DIR = ".venv"
-_UPSTREAM_REPO_URL = "https://github.com/Sepuh077/3D-engine.git"
+_UPSTREAM_REPO_URL = "https://github.com/Sepuh077/PyEngine.git"
 
 
 class ProjectVenvError(RuntimeError):
@@ -895,6 +895,8 @@ def _installed_pyengine():
         try:
             located = Path(str(dist.locate_file("engine"))).resolve()
         except Exception:
+            from engine.log import log_ignored
+            log_ignored("cli: locate installed distribution")
             continue
         if located == engine_dir:
             return dist

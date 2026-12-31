@@ -18,6 +18,8 @@ name = "pyengine"
 version = "0.1.0"
 description = "A simple, GPU-accelerated 2D/3D game engine for Python"
 readme = "README.md"
+# No upper bound on purpose (PyPA guidance). The classifiers below list the
+# versions CI tests; newer versions may still install and work.
 requires-python = ">=3.10"
 license = "MIT"
 # SPDX expression as a simple string is the current recommended form.
@@ -72,10 +74,10 @@ all = [
 pyengine = "engine.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Sepuh077/3D-engine"
-Documentation = "https://github.com/Sepuh077/3D-engine#readme"
-Repository = "https://github.com/Sepuh077/3D-engine"
-Issues = "https://github.com/Sepuh077/3D-engine/issues"
+Homepage = "https://github.com/Sepuh077/PyEngine"
+Documentation = "https://github.com/Sepuh077/PyEngine#readme"
+Repository = "https://github.com/Sepuh077/PyEngine"
+Issues = "https://github.com/Sepuh077/PyEngine/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -131,7 +133,7 @@ before-build = "pip install cython numpy"
 
 [tool.pytest.ini_options]
 markers = [
-    "window: opens a real OpenGL window (runs by default; set PYENGINE_SKIP_WINDOW_TESTS=1 on headless CI)",
+    "window: opens a real OpenGL window (runs by default; set PYENGINE_SKIP_WINDOW_TESTS=1 on headless CI, or PYENGINE_REQUIRE_WINDOW_TESTS=1 to fail instead of skip)",
 ]
 filterwarnings = [
     "ignore::DeprecationWarning",

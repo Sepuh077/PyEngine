@@ -11,6 +11,7 @@ Subclasses must implement:
     _cleanup_gpu()        — release subclass-specific GPU resources
 """
 import time
+from engine.log import log_ignored
 from pathlib import Path
 import pygame
 
@@ -142,6 +143,8 @@ class WindowBase:
 
         if self._use_pygame_window:
             flags = pygame.OPENGL | pygame.DOUBLEBUF
+            from engine.gl_context import request_gl_context
+            request_gl_context(pygame)
             if resizable:
                 flags |= pygame.RESIZABLE
             try:
@@ -911,7 +914,7 @@ class WindowBase:
             Rigidbody3D = _RB3
             batch_integrate = _batch_rb
         except Exception:
-            pass
+            log_ignored("window_base: ignored error")
 
         for obj in active:
             rb = getattr(obj, '_rigidbody', None)

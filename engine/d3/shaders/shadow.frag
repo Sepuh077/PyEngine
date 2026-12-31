@@ -10,5 +10,7 @@ void main() {
         float dist = length(v_world_pos - u_light_pos);
         gl_FragDepth = dist / u_light_far;
     }
-    // else: directional uses automatic depth from gl_Position (ortho)
+    else {
+        gl_FragDepth = gl_FragCoord.z;
+    }
 }

@@ -23,6 +23,7 @@ class ManyObjectsScene(Scene3D):
         super().setup()
         
         self.num_objects = 500
+        self.cubes = []  # (object, original position)
         grid_size = 25
         spacing = 4.0
         
@@ -44,12 +45,12 @@ class ManyObjectsScene(Scene3D):
             #     scale=0.5,
             #     color=Color.random_bright()
             # )
-            obj = create_cube(position=(x, y, z), color=Color.random_bright())
+            obj = self.add_object(create_cube(position=(x, y, z), color=Color.random_bright()))
             
             # Store original position for reset
-            obj.tag = f"{x},{y},{z}"
+            self.cubes.append((obj, (x, y, z)))
         
-        print(f"Loaded {len(self.objects)} objects!")
+        print(f"Loaded {len(self.cubes)} objects!")
         
         # Camera setup
         self.camera.position = (0, 30, 40)
@@ -92,12 +93,12 @@ class ManyObjectsScene(Scene3D):
         if dx != 0 or dz != 0:
             self.offset_x += dx
             self.offset_z += dz
-            for obj in self.objects:
-                obj.x += dx
-                obj.z += dz
+            for obj, _ in self.cubes:
+                obj.transform.x += dx
+                obj.transform.z += dz
         
         # Rotate each object at slightly different speed
-        for i, obj in enumerate(self.objects):
+        for i, (obj, _) in enumerate(self.cubes):
             obj.transform.rotation_y = self.time * 30 + i * 10
         
         # Camera orbit with A/D
@@ -127,10 +128,8 @@ class ManyObjectsScene(Scene3D):
             print("Resetting positions...")
             self.offset_x = 0
             self.offset_z = 0
-            for obj in self.objects:
-                # Parse original position from tag
-                x, y, z = map(float, obj.tag.split(','))
-                obj.transform.position = (x, y, z)
+            for obj, start in self.cubes:
+                obj.transform.position = start
     
     def on_mouse_scroll(self, x, y, scroll_x, scroll_y):
         self.camera.zoom(-scroll_y * 3)
@@ -138,7 +137,7 @@ class ManyObjectsScene(Scene3D):
 
 if __name__ == "__main__":
     print("=== PyEngine Many Objects Example ===")
-    print("Tests position update speed with 100 objects")
+    print("Tests position update speed with 500 objects")
     print()
     print("Controls:")
     print("  Arrow Keys - Move ALL objects (Left/Right = X, Up/Down = Z)")

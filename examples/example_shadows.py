@@ -55,16 +55,14 @@ class ShadowScene(Scene3D):
         #
         # Important: the lit shader uses N·(-light.direction). For the ground
         # (normal +Y) to receive light *and* show shadows, light.direction.y
-        # must be negative (rays traveling downward). Pitch about +X does that
-        # with this engine's transform convention. The old (-50, -30, 0) aimed
-        # the light upward, so the floor only got ambient and shadows washed out.
+        # must be negative (rays traveling downward).
         self.light.cast_shadows = True
         self.light.shadow_resolution = 2048
         self.light.shadow_distance = 40.0
         self.light.shadow_bias = 0.001
         self.light.intensity = 1.2
         self.light.ambient = 0.12  # lower ambient → darker, clearer shadows
-        self.light.game_object.transform.rotation = (50, -35, 0)
+        self.light.direction = (-0.6, -0.8, 0.5)
         
         # Set up camera
         self.camera.position = (10, 8, 14)
@@ -135,7 +133,7 @@ class ShadowScene(Scene3D):
             # Reset camera + light to the demo defaults
             self.camera.position = (10, 8, 14)
             self.camera.look_at((0, 0.5, 0))
-            self.light.game_object.transform.rotation = (50, -35, 0)
+            self.light.direction = (-0.6, -0.8, 0.5)
 
         elif key == Keys.KEY_1:
             # Change shadow resolution

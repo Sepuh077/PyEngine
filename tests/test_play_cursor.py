@@ -352,6 +352,8 @@ def test_editor_locked_mouse_motion_is_forwarded(fake_editor):
 def test_editor_window_play_cursor(tmp_path):
     pytest.importorskip("PySide6")
     import subprocess
+    from tests.window_support import require_display, skip_or_fail
+    require_display()
     from PySide6 import QtCore, QtWidgets, QtTest
     from engine.input import Input
 
@@ -381,7 +383,7 @@ def test_editor_window_play_cursor(tmp_path):
     if editor._window is None:
         editor._init_engine()
     if editor._window is None:
-        pytest.skip("editor engine did not start")
+        skip_or_fail("editor engine did not start")
 
     try:
         editor._on_play_clicked()

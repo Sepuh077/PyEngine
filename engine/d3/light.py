@@ -1,10 +1,16 @@
 """
 Light3D - Lighting for 3D scenes.
 """
+import weakref
+
 import numpy as np
 from typing import Tuple, Union
 from engine.types import ColorType, Vector3, Color
 from engine.component import Component, InspectorField
+
+
+# Lights aimed before they were attached to a GameObject.
+_PENDING_AIM = weakref.WeakSet()
 
 
 class Light3D(Component):
@@ -42,6 +48,10 @@ class DirectionalLight3D(Light3D):
         light_go.add_component(light)
         # set direction by rotating the GameObject
         light_go.transform.rotation = (-45, 30, 0)
+        # or directly
+        light.direction = (0.4, -1.0, -0.3)
+
+    Up to 4 directional lights light a scene. Ambient light comes from the first.
     """
     
     # Additional inspector fields for directional light
@@ -93,33 +103,55 @@ class DirectionalLight3D(Light3D):
     
     @property
     def direction(self) -> Vector3:
-        """Get light direction. If attached to a GameObject, derives from transform rotation."""
+        """Direction the light travels. When attached, this is the transform's forward (-Z) axis."""
         if self.game_object and self.game_object.transform:
-            model = self.game_object.transform.get_model_matrix()
-            # Forward vector is usually -Z in this coordinate system
-            # 3rd column of the rotation matrix (index 2)
-            fwd = -model[0:3, 2]
+            # transform.forward is the -Z axis in world space and ignores scale.
+            fwd = np.asarray(self.game_object.transform.forward, dtype=np.float64)
             norm = np.linalg.norm(fwd)
             if norm > 0:
                 fwd = fwd / norm
             return Vector3(fwd)
         return Vector3(self._fallback_direction)
-    
+
     @direction.setter
     def direction(self, value: Union[Tuple[float, float, float], Vector3]):
-        """Set fallback light direction."""
-        self._fallback_direction = Vector3(value).normalized
-    
-    def point_from(self, position: Union[Tuple[float, float, float], Vector3], 
+        """Aim the light. When attached, this rotates its GameObject."""
+        d = np.asarray(tuple(value), dtype=np.float64).reshape(3)
+        norm = np.linalg.norm(d)
+        if not norm > 1e-9:
+            raise ValueError(f"Light direction must be a non-zero vector, got {tuple(value)!r}. "
+                             "Try (0.4, -1.0, -0.3).")
+        d = d / norm
+        self._fallback_direction = Vector3(d)
+        if self.game_object and self.game_object.transform:
+            self._aim_transform(d)
+        else:
+            # Applied in on_attach. Kept off __dict__ so it is never serialized.
+            _PENDING_AIM.add(self)
+
+    def _aim_transform(self, d):
+        t = self.game_object.transform
+        eye = np.asarray(tuple(t.world_position), dtype=np.float64)
+        up = (0.0, 0.0, 1.0) if abs(d[1]) > 0.999 else (0.0, 1.0, 0.0)
+        t.look_at(tuple(eye + d), up)
+
+    def on_attach(self):
+        super().on_attach()
+        if self in _PENDING_AIM:
+            _PENDING_AIM.discard(self)
+            if self.game_object and self.game_object.transform:
+                self._aim_transform(np.asarray(tuple(self._fallback_direction), dtype=np.float64))
+
+    def point_from(self, position: Union[Tuple[float, float, float], Vector3],
                    target: Union[Tuple[float, float, float], Vector3] = (0, 0, 0)):
         """
-        Set fallback light to point from a position towards a target.
+        Aim the light from a position towards a target.
         """
         if self.game_object and self.game_object.transform:
             self.game_object.transform.position = position
         pos = Vector3(position)
         tgt = Vector3(target)
-        self._fallback_direction = (tgt - pos).normalized
+        self.direction = tgt - pos
 
 
 class PointLight3D(Light3D):

@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pygame
 
-from engine.log import get_logger
+from engine.log import get_logger, log_ignored
 
 from . import render
 from .anim import Animator
@@ -35,12 +35,12 @@ def _search_roots():
         if win is not None and getattr(win, "project_root", None):
             roots.append(str(win.project_root))
     except Exception:
-        pass
+        log_ignored("ui.html: project root")
     try:
         from engine.resources import Resources
         roots.append(str(Resources.get_assets_path()))
     except Exception:
-        pass
+        log_ignored("ui.html: assets path")
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
         roots.append(meipass)

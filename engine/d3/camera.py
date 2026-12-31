@@ -410,6 +410,113 @@ class Camera3D(Component):
         """Get the projection matrix for rendering."""
         return self._perspective_matrix(self.fov, aspect, self.near, self.far)
 
+    def _screen_size(self) -> Optional[Tuple[float, float]]:
+        """Size of the window showing this camera, or None."""
+        scene = self.scene
+        window = getattr(scene, "window", None) if scene is not None else None
+        if window is None:
+            from engine import drawing
+            active = drawing.get_window()
+            if active is not None and (
+                    getattr(active, "camera", None) is self
+                    or getattr(active, "active_camera_override", None) is self):
+                window = active
+        if window is None:
+            return None
+        width, height = getattr(window, "width", None), getattr(window, "height", None)
+        if not width or not height:
+            return None
+        return float(width), float(height)
+
+    def screen_ray(self, x: float, y: float, width: Optional[float] = None,
+                   height: Optional[float] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """Return the world-space (origin, direction) ray through a screen pixel.
+
+        Use it to find what is under the mouse::
+
+            origin, direction = self.camera.screen_ray(x, y)
+            hit = self.raycast_closest(origin, direction, max_distance=100)
+
+        Args:
+            x, y: Pixel position with (0, 0) at the top-left of the window,
+                the same convention as mouse events and Window3D.project_point().
+            width, height: Window size in pixels. Defaults to the size of the
+                window that shows this camera.
+
+        Returns:
+            (origin, direction) as float64 arrays of shape (3,). direction has
+            unit length. origin is the camera position, or the point on the
+            near plane for an orthographic projection.
+
+        A camera with a partial viewport (split screen, minimap) maps the
+        pixel through that viewport. Pixels outside it still give a ray.
+
+        Raises:
+            ValueError: No size was given and the camera is not shown in a
+                window, or the size or projection is invalid.
+        """
+        if width is None or height is None:
+            size = self._screen_size()
+            if size is None:
+                raise ValueError(
+                    "Camera3D.screen_ray() does not know the window size because this camera "
+                    "is not shown in a window. Pass width and height, e.g. "
+                    "camera.screen_ray(x, y, 1280, 720), or call it after window.show_scene(scene)."
+                )
+            width = size[0] if width is None else width
+            height = size[1] if height is None else height
+        width, height = float(width), float(height)
+        if not (width > 0 and height > 0 and math.isfinite(width) and math.isfinite(height)):
+            raise ValueError(f"Camera3D.screen_ray() needs a positive window size, got {width}x{height}.")
+
+        left, top, vw, vh = 0.0, 0.0, width, height
+        vp = self.viewport
+        if isinstance(vp, Viewport) and (vp.x, vp.y, vp.width, vp.height) != (0.0, 0.0, 1.0, 1.0):
+            # Viewports use a bottom-left origin, like OpenGL.
+            px, py, pw, ph = vp.to_pixels(width, height)
+            if pw <= 0 or ph <= 0:
+                raise ValueError(f"Camera3D.screen_ray(): viewport {vp} is empty in a {width}x{height} window.")
+            left, top, vw, vh = float(px), height - float(py) - float(ph), float(pw), float(ph)
+
+        ndc_x = 2.0 * (float(x) - left) / vw - 1.0
+        ndc_y = 1.0 - 2.0 * (float(y) - top) / vh
+
+        # Row vectors: clip = world @ view @ projection.
+        view = np.asarray(self.get_view_matrix(), dtype=np.float64)
+        proj = np.asarray(self.get_projection_matrix(vw / vh), dtype=np.float64)
+        try:
+            inv_view = np.linalg.inv(view)
+            inv_proj = np.linalg.inv(proj)
+        except np.linalg.LinAlgError:
+            raise ValueError("Camera3D.screen_ray(): the camera matrices cannot be inverted. "
+                             "Check fov, near, far and the transform scale.") from None
+
+        def unproject(ndc_z):
+            p = np.array([ndc_x, ndc_y, ndc_z, 1.0]) @ inv_proj
+            return p[:3] / p[3]
+
+        def to_world(p):
+            w = np.array([p[0], p[1], p[2], 1.0]) @ inv_view
+            return w[:3] / w[3]
+
+        with np.errstate(all="ignore"):
+            near_pt = unproject(-1.0)
+            # The middle of the depth range is more precise than the far plane.
+            mid_pt = unproject(0.0)
+            if np.any(np.abs(proj[:3, 3]) > 1e-12):
+                # Perspective: start where all rays meet (clip w = 0).
+                eye = np.array([0.0, 0.0, 1.0, 0.0]) @ inv_proj
+                start = eye[:3] / eye[3] if abs(eye[3]) > 1e-12 else near_pt
+            else:
+                start = near_pt
+            origin = to_world(start)
+            direction = to_world(mid_pt) - to_world(near_pt)
+        length = float(np.linalg.norm(direction))
+        if not (np.all(np.isfinite(origin)) and math.isfinite(length) and length > 1e-12):
+            raise ValueError("Camera3D.screen_ray(): cannot build a ray for this pixel. "
+                             "Check x, y and the camera's fov, near and far.")
+        return origin, direction / length
+
     # ------------------------------------------------------------------
     # Frustum culling
     # ------------------------------------------------------------------

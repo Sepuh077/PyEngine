@@ -474,11 +474,13 @@ def _try_standalone_ctx():
 def ctx():
     c, reason = _try_standalone_ctx()
     if c is None:
-        pytest.skip(reason or "No standalone ModernGL context available")
+        from tests.window_support import skip_or_fail
+        skip_or_fail(reason or "No standalone ModernGL context available")
     yield c
     c.release()
 
 
+@pytest.mark.window
 class TestShaderCompilation:
     """Tests that actually compile shaders on the GPU."""
 

@@ -33,6 +33,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from engine.component import InspectorField, InspectorFieldInfo
+from engine.log import log_ignored
 
 T = TypeVar('T', bound='ScriptableObject')
 
@@ -440,7 +441,7 @@ class ScriptableObject(metaclass=ScriptableObjectMeta):
                 try:
                     cls.load(path)  # load() registers it
                 except Exception:
-                    pass
+                    log_ignored("scriptable_object: load by name")
         return cls._instances.get(name)
     
     @classmethod
@@ -532,7 +533,7 @@ class ScriptableObject(metaclass=ScriptableObjectMeta):
                 name = data.get("_name")
                 if name:
                     cls._asset_name_to_path[name] = str(asset_file)
-            except Exception:
+            except (OSError, ValueError, RecursionError, AttributeError, TypeError):
                 # Ignore bad JSON or unreadable files
                 continue
 

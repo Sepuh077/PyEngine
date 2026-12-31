@@ -1,5 +1,6 @@
 from typing import Optional, List, Dict, Any, Type
 import json
+import os
 import numpy as np
 from engine.types import Color, ColorType
 
@@ -9,9 +10,15 @@ MATERIAL_FILE_EXT = ".mat3d"
 
 class Material:
     """Base class for all materials."""
-    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0):
+    # Base color texture: an image path, PIL image or HxWx3/HxWx4 array. It is
+    # multiplied with `color` and replaces a texture loaded with the model.
+    color_map = None
+
+    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0, color_map=None):
         self.color = color
         self.alpha = alpha
+        if color_map is not None:
+            self.color_map = color_map
 
     # =========================================================================
     # File Save/Load (for .mat3d files)
@@ -69,6 +76,10 @@ class Material:
     
     @staticmethod
     def _serialize_value(value: Any) -> Any:
+        if isinstance(value, os.PathLike):
+            return os.fspath(value)
+        if hasattr(value, "convert") and hasattr(value, "mode"):
+            value = np.array(value.convert("RGBA"), dtype=np.uint8)
         """Serialize a value to JSON-compatible form."""
         if isinstance(value, np.ndarray):
             return {"__type__": "ndarray", "value": value.tolist(), "dtype": str(value.dtype)}
@@ -160,8 +171,8 @@ class Material:
 
 class UnlitMaterial(Material):
     """Material that ignores lighting and is always visible with its color."""
-    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0):
-        super().__init__(color, alpha)
+    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0, color_map=None):
+        super().__init__(color, alpha, color_map)
 
 
 class LitMaterial(Material):
@@ -169,6 +180,7 @@ class LitMaterial(Material):
     Physically-inspired lit material (GGX PBR-lite in the default pipeline).
 
     Optional maps:
+      - color_map: path or numpy image for the base color (multiplied with color)
       - normal_map: path or numpy image for tangent-space normals
       - mra_map: packed metallic (R), roughness (G), AO (B)
     """
@@ -182,8 +194,9 @@ class LitMaterial(Material):
         normal_map: Optional[str] = None,
         mra_map: Optional[str] = None,
         normal_scale: float = 1.0,
+        color_map=None,
     ):
-        super().__init__(color, alpha)
+        super().__init__(color, alpha, color_map)
         self.metallic = float(metallic)
         self.roughness = float(roughness)
         self.ao = float(ao)
@@ -199,8 +212,9 @@ class SpecularMaterial(Material):
     """Blinn-Phong material for metal and plastic (classic specular highlight)."""
     def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0, 
                  specular_color: ColorType = Color.WHITE, shininess: float = 32.0,
-                 normal_map: Optional[str] = None, normal_scale: float = 1.0):
-        super().__init__(color, alpha)
+                 normal_map: Optional[str] = None, normal_scale: float = 1.0,
+                 color_map=None):
+        super().__init__(color, alpha, color_map)
         self.specular_color = specular_color
         self.shininess = shininess
         self.normal_map = normal_map
@@ -231,17 +245,20 @@ class PBRMaterial(LitMaterial):
         normal_map: Optional[str] = None,
         mra_map: Optional[str] = None,
         normal_scale: float = 1.0,
+        color_map=None,
     ):
         super().__init__(
             color=color, alpha=alpha, metallic=metallic, roughness=roughness,
             ao=ao, normal_map=normal_map, mra_map=mra_map, normal_scale=normal_scale,
+            color_map=color_map,
         )
 
 
 class EmissiveMaterial(Material):
     """Material that glows and ignores lights around it."""
-    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0, intensity: float = 1.0):
-        super().__init__(color, alpha)
+    def __init__(self, color: ColorType = Color.WHITE, alpha: float = 1.0, intensity: float = 1.0,
+                 color_map=None):
+        super().__init__(color, alpha, color_map)
         self.intensity = intensity
 
 
@@ -253,8 +270,9 @@ class TransparentMaterial(Material):
         alpha: float = 0.5,
         metallic: float = 0.0,
         roughness: float = 0.5,
+        color_map=None,
     ):
-        super().__init__(color, alpha)
+        super().__init__(color, alpha, color_map)
         self.metallic = float(metallic)
         self.roughness = float(roughness)
         self.ao = 1.0

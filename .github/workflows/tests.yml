@@ -18,6 +18,8 @@ jobs:
         include:
           - os: windows-latest
             python-version: "3.12"
+          - os: macos-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@v4
@@ -40,11 +42,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
 
+      # On Linux OpenGL is expected to work, so a missing window fails the run.
       - name: Run tests (Cython if available)
         if: runner.os == 'Linux'
         run: xvfb-run -a python -m pytest tests/ -q --tb=short
         env:
           PYENGINE_PURE_PYTHON: "0"
+          PYENGINE_REQUIRE_WINDOW_TESTS: "1"
 
       # windows-latest has no reliable OpenGL; create_context can access-violate.
       # Skip window/GPU integration tests; pure logic tests still run.
@@ -54,8 +58,31 @@ jobs:
         env:
           PYENGINE_SKIP_WINDOW_TESTS: "1"
 
+      - name: Run tests (macOS)
+        if: runner.os == 'macOS'
+        run: python -m pytest tests/ -q --tb=short -m "not window"
+        env:
+          PYENGINE_SKIP_WINDOW_TESTS: "1"
+
+      # Apple Silicon runners usually offer OpenGL 4.1 through SDL, but only via
+      # the Apple Software Renderer, which has known rendering bugs and flakes
+      # (actions/runner-images#9712). Failures here are reported as a warning.
+      # Drop continue-on-error once this step has proven stable.
+      - name: Run window tests (macOS, advisory)
+        if: runner.os == 'macOS' && !cancelled()
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          if ! python -m pytest tests/ -q --tb=short -rs -m window; then
+            echo "::warning title=macOS window tests::OpenGL window tests failed on macOS. See the log of this step."
+            exit 1
+          fi
+        env:
+          PYENGINE_REQUIRE_WINDOW_TESTS: "1"
+
       - name: Run tests pure-Python fallback
         if: runner.os == 'Linux'
         run: xvfb-run -a python -m pytest tests/ -q --tb=short
         env:
           PYENGINE_PURE_PYTHON: "1"
+          PYENGINE_REQUIRE_WINDOW_TESTS: "1"

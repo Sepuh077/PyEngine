@@ -31,6 +31,7 @@ from typing import List, Optional, Tuple, Union, TYPE_CHECKING
 
 import moderngl
 
+from engine.log import log_ignored
 from engine.window_base import WindowBase
 from engine.gameobject import GameObject
 from engine.d2.object2d import Object2D
@@ -294,7 +295,7 @@ class Window2D(WindowBase):
             try:
                 vao.release()
             except Exception:
-                pass
+                log_ignored("window2d: release vao")
         self._shader_2d_vao_cache = {}
         self._inst_vao.release()
         self._inst_vbo.release()
@@ -465,7 +466,7 @@ class Window2D(WindowBase):
             vpy = int(self.height * (1.0 - getattr(cam, 'viewport_y', 0.0) - getattr(cam, 'viewport_height', 1.0)))
             self._ctx.viewport = (vpx, vpy, vpw, vph)
         except Exception:
-            pass
+            log_ignored("window2d: set viewport")
 
         # Build 4×4 view matrix from Camera2D's 3×3
         view3 = cam.get_view_matrix()          # 3×3
@@ -1070,6 +1071,7 @@ class Window2D(WindowBase):
                 try:
                     coll.update_bounds()
                 except Exception:
+                    log_ignored("window2d: editor collider bounds")
                     continue
 
                 verts = []  # flat list of x,y,0 , x,y,0 ...
@@ -1219,6 +1221,7 @@ class Window2D(WindowBase):
             try:
                 collider.update_bounds()
             except Exception:
+                log_ignored("window2d: collider bounds")
                 continue
 
             verts = []

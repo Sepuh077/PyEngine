@@ -8,6 +8,8 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from pathlib import Path
 
+from engine.log import log_ignored
+
 # Mixin methods resolve globals in this module, not in window.py.
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
@@ -304,7 +306,7 @@ class ScriptableInspectorMixin:
                 self._current_scriptable_object.save(self._current_scriptable_object_path)
             except Exception:
                 # Silently ignore save errors during auto-save
-                pass
+                log_ignored("editor.scriptable: auto-save")
         
         # Also update the registry so references use the updated instance
         from engine.scriptable_object import ScriptableObject
