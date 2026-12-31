@@ -28,6 +28,7 @@ from engine.gameobject import GameObject
 from engine.types import Color, ColorType
 from engine.input import Input
 from engine import events as _events
+from engine import splash as _splash_mod
 from importlib import import_module as _import_module
 _input_actions = _import_module("engine.input.actions")
 from engine.component import Script, Time
@@ -70,7 +71,13 @@ class WindowBase:
     auto_load_scriptable_assets (default True) which controls whether
     ScriptableObject assets are loaded on startup or lazily on first access
     via ScriptableObject.get() etc.
+
+    splash controls the startup splash screen: None uses the project's
+    [tool.pyengine.splash] settings, False turns it off, a number sets its
+    length in seconds, and a dict sets several options.
     """
+
+    _splash_held = None
 
     # -- Overlay shaders (shared by both 2D and 3D) -------------------------
 
@@ -113,6 +120,7 @@ class WindowBase:
         vsync: bool = False,
         manage_gc: Optional[bool] = None,
         gc_debug: bool = False,
+        splash=None,
     ):
         if _test_session is not None and _test_session.init_window(self, locals()):
             return
@@ -132,6 +140,10 @@ class WindowBase:
         # Ensure project root is on sys.path so that project packages like "scripts"
         # (and modules saved in scene files as e.g. "scripts.player") can be imported.
         self._ensure_project_on_sys_path()
+
+        # Validate splash settings before a window opens.
+        self._splash = _splash_mod._attach(splash, self.project_root, embedded=not use_pygame_window)
+        self._splash_held = None
 
         # -- Pygame ----------------------------------------------------------
         self._use_pygame_window = use_pygame_window
@@ -227,6 +239,9 @@ class WindowBase:
 
         self._setup_done = False
 
+        # Show the splash now, before shaders and assets load.
+        _splash_mod._show(self)
+
         # Always register project root (for lazy loading support)
         from engine.scriptable_object import ScriptableObject
         ScriptableObject.set_project_root(str(self.project_root))
@@ -314,6 +329,15 @@ class WindowBase:
     # =======================================================================
     # Properties
     # =======================================================================
+
+    @property
+    def splash(self):
+        """SplashScreen settings. Change them before run(); assigning False turns it off."""
+        return self._splash
+
+    @splash.setter
+    def splash(self, value):
+        self._splash.configure(**_splash_mod._normalize(value))
 
     @property
     def current_scene(self):
@@ -618,6 +642,7 @@ class WindowBase:
             self._2d_texture = self._ctx.texture((self.width, self.height), 4)
         if hasattr(self, '_ctx'):
             self._ctx.viewport = (0, 0, self.width, self.height)
+        _splash_mod._refresh(self)
 
     # =======================================================================
     # Event handling
@@ -630,6 +655,8 @@ class WindowBase:
         Input._update_frame_start()
 
         for event in pygame.event.get():
+            if self._splash_held is not None and _splash_mod._swallow(self, event):
+                continue
             if self._current_scene and self._current_scene.canvas.process_pygame_event(event):
                 continue
 
@@ -739,6 +766,7 @@ class WindowBase:
         if fps is not None:
             self._fps = fps
         if not self._running:
+            _splash_mod._abandon(self)
             self.start(start_components=False)
             self._running = True
 
@@ -974,6 +1002,10 @@ class WindowBase:
             return
         self._fps = fps
         self.start()
+        # Setup ran behind the splash. Gameplay starts once it has faded out.
+        if not _splash_mod._finish(self):
+            self._cleanup()
+            return
         self._running = True
         while self._running:
             self.tick(fps)
@@ -991,6 +1023,7 @@ class WindowBase:
         ctrl = getattr(self, "_gc_controller", None)
         if ctrl is not None:
             ctrl.restore()
+        _splash_mod._abandon(self)
         self._cleanup_gpu()
         overlay = getattr(self, "_html_overlay", None)
         if overlay is not None:

@@ -14,6 +14,7 @@ Usage:
     builder = BuildSystem(project_path=".", backend="pyinstaller")
     builder.build(onefile=True, debug=False)
 """
+import json
 import os
 import sys
 import subprocess
@@ -57,6 +58,9 @@ class BuildSystem:
         self.project_path = Path(project_path).resolve()
         self.backend = backend
         self.config = self._load_config()
+        # Splash settings forced for this build (see --no-splash / --splash-duration).
+        self.splash_overrides: Dict[str, Any] = {}
+        self._splash_files = []
     
     def _load_config(self) -> Dict[str, Any]:
         """Load build configuration from pyproject.toml.
@@ -155,6 +159,51 @@ class BuildSystem:
                         found.append(path.relative_to(self.project_path).as_posix())
         return found
 
+    def splash_settings(self) -> Dict[str, Any]:
+        """Splash settings from [tool.pyengine.splash], validated.
+
+        Raises ValueError for an unknown setting or a bad value.
+        """
+        from engine import splash
+        config_file = self.project_path / "pyproject.toml"
+        if tomllib is None or not config_file.exists():
+            return {}
+        with open(config_file, "rb") as f:
+            section = splash._section(tomllib.load(f))
+        try:
+            return splash._plain(splash._normalize(section, source="[tool.pyengine] splash"))
+        except ValueError as exc:
+            raise ValueError(f"{config_file} [tool.pyengine.splash]: {exc}") from None
+
+    def _prepare_splash(self) -> bool:
+        """Collect the splash logo and settings to ship inside the executable."""
+        from engine import splash
+        self._splash_files = []
+        try:
+            settings = self.splash_settings()
+            overrides = splash._plain(splash._normalize(self.splash_overrides))
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return False
+        folder = self.project_path / "build" / "pyengine"
+        folder.mkdir(parents=True, exist_ok=True)
+        baked = folder / splash.BUILT_CONFIG
+        baked.write_text(json.dumps({"settings": settings, "overrides": overrides}, indent=2),
+                         encoding="utf-8")
+        self._splash_files.append((str(baked), splash.BUILT_CONFIG))
+        for name in splash.ASSET_FILES:
+            path = splash.ASSET_DIR / name
+            if path.is_file():
+                self._splash_files.append((str(path), f"engine/assets/splash/{name}"))
+            else:
+                print(f"Warning: splash image {path} is missing; the game will start without it.")
+        final = {**splash.DEFAULTS, **settings, **overrides}
+        if final["enabled"] and final["duration"] > 0:
+            print(f"  Splash screen: {final['duration']:g} s (change it in [tool.pyengine.splash])")
+        else:
+            print("  Splash screen: off")
+        return True
+
     def build(self, onefile: bool = False, debug: bool = False) -> bool:
         """Build the project executable.
         
@@ -192,6 +241,9 @@ class BuildSystem:
                 print("  ✓ Nuitka usually bundles Cython extensions more reliably.")
         else:
             print("  (Pure-Python engine — Cython speedups not active in this build)")
+
+        if self.backend in ("pyinstaller", "nuitka") and not self._prepare_splash():
+            return False
 
         if self.backend == "pyinstaller":
             return self._build_pyinstaller(onefile, debug)
@@ -262,6 +314,11 @@ class BuildSystem:
             args.extend(["--add-data", f"{rel}{os.pathsep}{dest}"])
         args.extend(["--hidden-import", "engine.input.presets", "--hidden-import", "engine.events"])
         
+        # Splash screen settings and logo
+        for src, dest in self._splash_files:
+            args.extend(["--add-data", f"{src}{os.pathsep}{os.path.dirname(dest) or '.'}"])
+        args.extend(["--hidden-import", "engine.splash"])
+
         # Exclude modules
         for module in self.config.get("exclude_modules", []):
             args.extend(["--exclude-module", module])
@@ -364,6 +421,9 @@ class BuildSystem:
         for rel in self.ui_assets() + self.input_assets():
             args.append(f"--include-data-files={rel}={rel}")
         
+        for src, dest in self._splash_files:
+            args.append(f"--include-data-files={src}={dest}")
+
         print(f"Running: {' '.join(args)}")
         
         try:
@@ -403,6 +463,22 @@ class BuildSystem:
         print("✓ Clean complete")
 
 
+def add_splash_arguments(parser) -> None:
+    """Command-line switches that override the splash screen for one build."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--no-splash", action="store_true",
+                       help="Build without the startup splash screen")
+    group.add_argument("--splash-duration", type=float, metavar="SECONDS", default=None,
+                       help="Length of the startup splash screen in seconds")
+
+
+def apply_splash_arguments(builder, args) -> None:
+    if getattr(args, "no_splash", False):
+        builder.splash_overrides = {"enabled": False}
+    elif getattr(args, "splash_duration", None) is not None:
+        builder.splash_overrides = args.splash_duration
+
+
 def main():
     """Command-line interface for the build system."""
     parser = argparse.ArgumentParser(
@@ -435,6 +511,8 @@ def main():
         help="Path to project directory (default: current directory)"
     )
     
+    add_splash_arguments(parser)
+
     args = parser.parse_args()
     
     project_path = Path(args.project_path).resolve()
@@ -449,6 +527,7 @@ def main():
         sys.exit(1)
     
     builder = BuildSystem(project_path, backend=args.backend)
+    apply_splash_arguments(builder, args)
     success = builder.build(onefile=args.onefile, debug=args.debug)
     
     sys.exit(0 if success else 1)

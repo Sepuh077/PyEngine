@@ -8,11 +8,11 @@ Sections: Window and scenes | Objects and components | Rendering | Physics | Cha
 
 ## Window and scenes
 
-### WindowBase(width=800, height=600, title="Engine", resizable=False, project_root=".", auto_load_scriptable_assets=True, background_color=(0.1, 0.1, 0.15), use_pygame_window=True, use_pygame_events=True, vsync=False, manage_gc=None, gc_debug=False)
+### WindowBase(width=800, height=600, title="Engine", resizable=False, project_root=".", auto_load_scriptable_assets=True, background_color=(0.1, 0.1, 0.15), use_pygame_window=True, use_pygame_events=True, vsync=False, manage_gc=None, gc_debug=False, splash=None)
 
 `from engine.window_base import WindowBase`. Abstract base for both 2D and 3D engine windows.
 
-Attributes: `current_scene`, `fps`, `delta_time`, `size`, `aspect`, `mouse_position`, `width`, `height`, `title`, `background_color`, `show_profiler`, `objects`
+Attributes: `splash`, `current_scene`, `fps`, `delta_time`, `size`, `aspect`, `mouse_position`, `width`, `height`, `title`, `background_color`, `show_profiler`, `objects`
 
 - `set_caption(title)`
 - `is_key_pressed(key)`
@@ -43,7 +43,7 @@ Attributes: `current_scene`, `fps`, `delta_time`, `size`, `aspect`, `mouse_posit
 - `run(fps=60)`
 - `close()`
 
-### Window3D(width=800, height=600, title="3D Engine", resizable=False, project_root=".", auto_load_scriptable_assets=True, vsync=False, background_color=(0.1, 0.1, 0.15), use_pygame_window=True, use_pygame_events=True, manage_gc=None, gc_debug=False)
+### Window3D(width=800, height=600, title="3D Engine", resizable=False, project_root=".", auto_load_scriptable_assets=True, vsync=False, background_color=(0.1, 0.1, 0.15), use_pygame_window=True, use_pygame_events=True, manage_gc=None, gc_debug=False, splash=None)
 
 `from engine.d3 import Window3D`, extends `WindowBase`. Main application window for 3D rendering.
 
@@ -59,6 +59,18 @@ Attributes: `light`, `enable_instancing`, `enable_culling`, `fog_enabled`, `fog_
 - `screen_ray(x, y)`: Return the world-space (origin, direction) ray through screen pixel (x, y).
 - `setup()`: Called once when the application starts.
 - `draw_collider(obj, color=(0, 1, 0), line_width=1.0)`
+
+Reach it as `window.splash`. `Window3D(splash=False)` turns it off and `splash=4` sets seconds. Projects set the same fields in `[tool.pyengine.splash]`.
+
+### SplashScreen(enabled=True, duration=2.5, fade=0.4, background="#0b1527", skippable=False)
+
+`from engine.splash import SplashScreen`. Settings of the "Powered by PyEngine" screen shown before the game starts.
+
+Fields: `enabled=True`, `duration=2.5`, `fade=0.4`, `background=...`, `skippable=False`
+
+Attributes: `active`
+
+- `configure(**settings)`: Change several settings at once: enabled, duration, fade, background, skippable.
 
 `Scene` also has the `draw_*` helpers of `WindowBase`.
 

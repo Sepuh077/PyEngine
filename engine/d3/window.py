@@ -138,7 +138,8 @@ class Window3D(_PhysicsStepMixin,
                  use_pygame_window: bool = True,
                  use_pygame_events: bool = True,
                  manage_gc: Optional[bool] = None,
-                 gc_debug: bool = False):
+                 gc_debug: bool = False,
+                 splash=None):
         # WindowBase handles: pygame, moderngl context, overlay shader,
         # 2D HUD surface, timing, input, drawing helpers, main loop.
         # It also calls self._init_gpu() at the end.
@@ -146,7 +147,7 @@ class Window3D(_PhysicsStepMixin,
             width, height, title, resizable, project_root,
             auto_load_scriptable_assets, background_color,
             use_pygame_window, use_pygame_events, vsync=vsync,
-            manage_gc=manage_gc, gc_debug=gc_debug,
+            manage_gc=manage_gc, gc_debug=gc_debug, splash=splash,
         )
 
         # -- 3D-specific state (shaders compiled in _init_gpu via super) ------

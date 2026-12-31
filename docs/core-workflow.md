@@ -64,6 +64,42 @@ Units are meters, +Y is up and forward is -Z. `transform.rotation` is in degrees
 
 Hooks take no `dt`. Read `Time.delta_time`. `Time.scale = 0` pauses the simulation. For timed sequences use a generator: `self.start_coroutine(self.later())` with `yield WaitForSeconds(2.0)`.
 
+### Splash screen
+
+Every 3D and 2D game opens with a "Powered by PyEngine" splash screen. It fades in as soon as the window is created and stays up while shaders, assets and the scene load, instead of a black window. Loading time counts toward the duration. `window.run()` waits for whatever is left, fades out and then starts the game.
+
+Set it in the project's `pyproject.toml`. Projects made with `pyengine startproject` already have this section, and `pyengine build` carries it into the executable:
+
+```toml
+[tool.pyengine.splash]
+enabled = true            # false turns it off
+duration = 2.5            # seconds in total, fades included (0 turns it off)
+fade = 0.4                # seconds for the fade in and for the fade out
+background = "#0b1527"    # light colors get the dark version of the logo
+skippable = false         # true lets a key press or click skip it
+```
+
+Or set it in code, which overrides `pyproject.toml`. `window.splash` is a [`SplashScreen`](api-reference.md):
+
+```python
+window = Window3D(1280, 720, "Game", splash=False)   # off
+window = Window3D(1280, 720, "Game", splash=4)       # 4 seconds
+window = Window3D(1280, 720, "Game", splash={"duration": 4, "skippable": True})
+
+window.splash.duration = 3                           # any time before window.run()
+window.splash.configure(background="#ffffff", fade=0.5)
+```
+
+To turn it off, pass `splash=False` to the constructor. Setting `window.splash.enabled = False` later also skips the wait, but the logo has already appeared by then.
+
+For a single build use `pyengine build --no-splash` or `pyengine build --splash-duration 4`. These flags win over code. The environment variable `PYENGINE_SPLASH` wins over everything: `0` or `off` disables the splash, `on` enables it and a number sets its length in seconds.
+
+- `setup()`, `awake()` and `start()` run behind the splash. No frames, updates or physics run until it ends, and the first frame gets a normal `Time.delta_time`.
+- Keys and clicks during the splash don't reach the game. Closing the window during it quits.
+- If loading takes longer than `duration`, the splash stays until loading is done and then fades out.
+- It plays once per process. It never appears in the editor, in `pyengine test-run` or `engine.testing`, or under pytest. Loops that call `window.tick()` directly don't wait for it.
+- Load heavy content after creating the window so the splash covers it. If the logo can't be loaded, the game starts without a splash.
+
 ## 4. Objects and physics
 
 ```python

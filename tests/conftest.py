@@ -1,12 +1,16 @@
 """Pytest fixtures shared across the suite."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from tests import window_support
 
 
 def pytest_configure(config):
+    # Games started by tests in subprocesses must not wait on the splash screen.
+    os.environ["PYENGINE_SPLASH"] = "0"
     config.addinivalue_line(
         "markers",
         "window: opens a real OpenGL window (runs by default; skips only if "

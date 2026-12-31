@@ -260,6 +260,14 @@ dependencies = [
     "tomli>=1.1.0; python_version < '3.11'",
 ]
 
+# Startup splash screen ("Powered by PyEngine"), used when running and in builds.
+[tool.pyengine.splash]
+enabled = true            # false turns it off
+duration = 2.5            # seconds, including loading time and fades
+fade = 0.4                # seconds for each fade
+background = "#0b1527"
+skippable = false         # true lets a key press or click skip it
+
 [tool.pyengine.build]
 entry_point = "main.py"
 output_name = "{project_name}"
@@ -327,6 +335,16 @@ pyengine build --backend pyinstaller
 
 # Build debug version with console
 pyengine build --debug
+```
+
+### Splash Screen
+
+The game opens with a "Powered by PyEngine" splash screen. Change its length or turn it off under [tool.pyengine.splash] in pyproject.toml:
+
+```toml
+[tool.pyengine.splash]
+enabled = true   # false turns it off
+duration = 2.5   # seconds
 ```
 
 ### Project Structure
@@ -601,6 +619,16 @@ pyengine build --backend pyinstaller
 pyengine build --debug
 ```
 
+### Splash Screen
+
+The game opens with a "Powered by PyEngine" splash screen. Change its length or turn it off under [tool.pyengine.splash] in pyproject.toml:
+
+```toml
+[tool.pyengine.splash]
+enabled = true   # false turns it off
+duration = 2.5   # seconds
+```
+
 ### Project Structure
 
 ```
@@ -725,6 +753,9 @@ def main():
         help="Clean build files"
     )
     
+    from engine.build import add_splash_arguments, apply_splash_arguments
+    add_splash_arguments(parser)
+
     args = parser.parse_args()
     
     if args.clean:
@@ -735,6 +766,7 @@ def main():
         project_path=Path(__file__).parent,
         backend=args.backend
     )
+    apply_splash_arguments(builder, args)
     
     success = builder.build(
         onefile=args.onefile,
@@ -1446,6 +1478,8 @@ def cmd_build(args) -> None:
         return
 
     builder = BuildSystem(project_path, backend=args.backend)
+    from engine.build import apply_splash_arguments
+    apply_splash_arguments(builder, args)
     success = builder.build(onefile=args.onefile, debug=args.debug)
 
     sys.exit(0 if success else 1)
@@ -1650,6 +1684,8 @@ Examples:
         "--debug", action="store_true", help="Build debug version with console window"
     )
     build_parser.add_argument("--clean", action="store_true", help="Clean build files")
+    from engine.build import add_splash_arguments as _add_splash_arguments
+    _add_splash_arguments(build_parser)
     build_parser.add_argument(
         "--project-path",
         help="Path to project directory (default: current directory)",

@@ -52,3 +52,13 @@ colliders and scripts attached to them.
 
 The weapon models in assets/weapons/ are from Kenney's Blaster Kit (CC0).
 See assets/weapons/CREDITS.md.
+
+## Splash Screen
+
+The game opens with a "Powered by PyEngine" splash screen. Change its length or turn it off under [tool.pyengine.splash] in pyproject.toml:
+
+```toml
+[tool.pyengine.splash]
+enabled = true   # false turns it off
+duration = 2.5   # seconds
+```

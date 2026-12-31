@@ -14,6 +14,7 @@ _LAYOUT = {
 | `scripts/` | Put `Script` subclasses here (`from scripts.enemy import Enemy`) |
 | `scenes/` | Scene classes or `.scene` files |
 | `assets/` | Models, textures, sounds, HTML UI |
+| `pyproject.toml` | Build settings, and the startup splash screen under `[tool.pyengine.splash]` (`enabled`, `duration`) |
 | `build.py` | Builds an executable |""",
     "FPS": """| Path | Contents |
 |------|----------|
@@ -25,6 +26,7 @@ _LAYOUT = {
 | `scripts/fps_bullet.py` | `FpsBullet`: visible bullets |
 | `scripts/fps_viewmodel.py` | `FpsViewmodel`: weapon model placement |
 | `assets/weapons/` | Weapon models |
+| `pyproject.toml` | Build settings, and the startup splash screen under `[tool.pyengine.splash]` (`enabled`, `duration`) |
 | `build.py` | Builds an executable |
 
 Add gameplay to this project as `Script` subclasses in `scripts/` and attach them in the editor or from `FpsPlayer.start()`. Components loaded from a scene file are built without constructor arguments, so keep `__init__` argument-free and use `InspectorField`. To build a level in code instead, the recipes below apply.""",

@@ -51,4 +51,6 @@ with GameHarness(MyScene(), render=False) as game:
     assert game.state["score"] == 0
 ```
 
-`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.
+`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active. Test runs never show the startup splash screen.
+
+The "Powered by PyEngine" splash screen appears when the window is created and covers loading. Change `enabled`, `duration`, `fade`, `background` or `skippable` under `[tool.pyengine.splash]` in `pyproject.toml`, or pass `splash=False` or `splash=4` (seconds) to the window. Create the window before loading heavy content so the splash covers it.

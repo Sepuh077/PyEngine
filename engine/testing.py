@@ -470,7 +470,7 @@ class GameHarness:
             try:
                 self._orig_init(win, width, height, a["title"], a["resizable"], a["project_root"],
                                 a["auto_load_scriptable_assets"], a["background_color"], True, True,
-                                vsync=False, manage_gc=False)
+                                vsync=False, manage_gc=False, splash=a.get("splash"))
             finally:
                 pg.display.set_mode = orig
                 self._wb._test_session = self
@@ -493,6 +493,9 @@ class GameHarness:
         root = a["project_root"]
         win.project_root = root if isinstance(root, Path) else Path(root).resolve()
         win.auto_load_scriptable_assets = a["auto_load_scriptable_assets"]
+        from engine import splash as _splash_mod
+        win._splash = _splash_mod._attach(a.get("splash"), win.project_root, embedded=True)
+        win._splash_held = None
         win._ensure_project_on_sys_path()
         win._use_pygame_window = win._use_pygame_events = True
         pg.display.init()

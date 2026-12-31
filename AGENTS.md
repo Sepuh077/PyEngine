@@ -10,7 +10,8 @@ Guide for coding agents working in the PyEngine repository. PyEngine is a Python
 
 | Path | Contents |
 |------|----------|
-| `engine/` | Core: `gameobject.py`, `component.py`, `scene.py`, `transform.py`, `window_base.py`, `events.py`, `cli.py` |
+| `engine/` | Core: `gameobject.py`, `component.py`, `scene.py`, `transform.py`, `window_base.py`, `splash.py`, `events.py`, `cli.py`, `build.py` |
+| `engine/assets/splash/` | Images for the startup splash screen |
 | `engine/d3/` | 3D window (`window.py`), renderer parts in `render/`, collision step in `physics/world_step.py`, `scene.py`, `object3d.py`, `camera.py`, `weapon.py`, `health.py`, `crosshair.py`, `skinned.py` |
 | `engine/d3/physics/` | Colliders, rigidbodies, raycasts, `character.py` |
 | `engine/d2/` | 2D stack |
@@ -29,6 +30,7 @@ To start a separate game: `pyengine startproject --fps mygame` (or without `--fp
 ## Core concepts
 
 - `Window3D(width, height, title)` owns the window and the main loop. `window.show_scene(scene)` then `window.run(fps=60)`.
+- A "Powered by PyEngine" [splash screen](docs/core-workflow.md#splash-screen) shows from window creation until `run()` starts the game, 2.5 s by default. Configure it in `[tool.pyengine.splash]` of the project's `pyproject.toml` (`enabled`, `duration`, `fade`, `background`, `skippable`) or in code with `Window3D(splash=False)`, `splash=4` or `window.splash.configure(...)`.
 - `Scene3D` holds objects, a default `camera`, a default `light` and a UI `canvas`. Subclass it for code-built levels, or load a `.scene` file with `SceneManager.load_scene(path)`.
 - `GameObject(name)` always has a `transform`. Behavior comes from components: `obj.add_component(Health(50))`, `obj.get_component(Health)`.
 - `Script` is the base class for your own behavior. Declare editable values with `speed = InspectorField(float, default=5.0)`.
@@ -51,6 +53,8 @@ Each frame:
 6. Queued `scene.instantiate()` / `scene.destroy()` and queued events.
 7. `Scene.on_late_update()`.
 8. Render, then `Scene.on_draw()` and `Script.on_draw(window)` for 2D overlays.
+
+`setup()`, `awake()` and `start()` run behind the splash screen. Frames begin after it fades out.
 
 Hooks take no `dt` argument. Read `Time.delta_time`. `Time.scale = 0` pauses simulation.
 
@@ -258,7 +262,7 @@ with GameHarness(MyScene(), render=False) as game:
     assert game.state["score"] == 0
 ```
 
-`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.
+`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active. Test runs, pytest and the editor never show the splash screen. For other scripted launches set `PYENGINE_SPLASH=0`.
 
 ## Changing the engine
 
@@ -267,6 +271,7 @@ with GameHarness(MyScene(), render=False) as game:
 - Keep Python 3.10 compatibility. Read and write text as UTF-8 and keep console output safe for Windows cp1252.
 - Hot paths in `window_base.py`, `gameobject.py` and physics have Cython equivalents. Keep behavior identical in both modes and avoid per-frame allocations.
 - After changing public API, run `python -m engine.apiref` to regenerate the reference. A test fails when it is stale.
+- `engine/splash.py` holds the splash screen. `engine/build.py` bakes its settings into built games. To see it in a test, set `engine.splash._allow_under_pytest` as `tests/test_splash.py` does.
 - New package data must be listed in `pyproject.toml` and `MANIFEST.in`.
 - `*.png`, `*.wav` and `*.mp3` go to Git LFS unless `.gitattributes` exempts them.
 - New engine errors should say what was wrong and list valid options. Use the helpers in `engine/errors.py`.

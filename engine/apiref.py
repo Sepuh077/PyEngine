@@ -23,6 +23,7 @@ SECTIONS: List[Tuple[str, List[Tuple[str, str, List[str]]]]] = [
     ("Window and scenes", [
         ("window_base", "engine.window_base", ["WindowBase"]),
         ("d3/window", "engine.d3", ["Window3D"]),
+        ("splash", "engine.splash", ["SplashScreen"]),
         ("scene", "engine.d3", ["Scene", "SceneManager"]),
         ("d3/scene", "engine.d3", ["Scene3D"]),
     ]),
@@ -180,6 +181,7 @@ EXTRA = {
     "Event": ["name", "data", "cancelled"],
 }
 NOTES = {
+    "splash": "Reach it as `window.splash`. `Window3D(splash=False)` turns it off and `splash=4` sets seconds. Projects set the same fields in `[tool.pyengine.splash]`.",
     "input/actions": "`actions` is the global `InputMap`.",
     "events": "`events` is the global `EventBus`. `scene.events` and `obj.events` are scoped buses.",
     "ui/manager": "`scene.canvas` is a `UIManager`.",
