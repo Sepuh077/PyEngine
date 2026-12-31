@@ -224,10 +224,11 @@ REQUIREMENTS_TXT_TEMPLATE = """# PyEngine Game Dependencies
 
 # Core PyEngine Dependencies
 pygame>=2.6.0
-numpy>=1.20.0
+numpy>=1.21.2
 pillow>=11.0.0
-trimesh>=4.0.0
-moderngl>=5.6.0
+trimesh>=4.7.0
+moderngl>=5.8.0
+tomli>=1.1.0; python_version < '3.11'
 
 # Optional: Editor
 # PySide6>=6.6.0
@@ -240,22 +241,23 @@ moderngl>=5.6.0
 
 # Template for pyproject.toml (project-level)
 PYPROJECT_TEMPLATE = """[build-system]
-requires = ["setuptools>=45", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "{project_name}"
 version = "0.1.0"
 description = "A game built with PyEngine"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 
 dependencies = [
     "{engine_dependency}",
     "pygame>=2.6.0",
-    "numpy>=1.20.0",
+    "numpy>=1.21.2",
     "pillow>=11.0.0",
-    "trimesh>=4.0.0",
-    "moderngl>=5.6.0",
+    "trimesh>=4.7.0",
+    "moderngl>=5.8.0",
+    "tomli>=1.1.0; python_version < '3.11'",
 ]
 
 [tool.pyengine.build]

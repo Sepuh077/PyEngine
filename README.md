@@ -7,7 +7,7 @@
 
 # PyEngine — Open Source 2D/3D Game Engine for Python
 
-PyEngine is a beginner-friendly **2D/3D game engine for Python**, inspired by [Arcade](https://arcade.academy/) and Unity-style workflows. It uses a component–entity model, GPU rendering via **ModernGL**, optional **Cython** acceleration, and a **PySide6** editor.
+PyEngine is a beginner-friendly **2D/3D game engine for Python**, inspired by [Arcade](https://api.arcade.academy/) and Unity-style workflows. It uses a component–entity model, GPU rendering via **ModernGL**, optional **Cython** acceleration, and a **PySide6** editor.
 
 </td>
 </tr>
@@ -35,6 +35,7 @@ python -m pytest tests/ -q
 | **Scripts** | Unity-like lifecycle: `awake` / `start` / `fixed_update` / `update` / `late_update` (empty hooks are **not** called) |
 | **Physics** | Colliders, rigidbodies, friction/bounce materials, continuous collision, raycasts, collider groups |
 | **Shooter** | Hitscan + projectile weapons, health/damage, magazines, recoil, splash, first-person `Shooter` |
+| **Networking** | LAN multiplayer over UDP (`engine.network`): host/client sessions, LAN discovery, snapshot interpolation, client prediction |
 | **Input & events** | Named input actions with rebinding and gamepad support; scoped gameplay event bus |
 | **Animation** | Keyframes, clips, Animator state machine (parameters & transitions), skeletal animation from glTF / GLB |
 | **Particles** | Pooled emitters, shapes (sphere/cone/box), lifetime curves, bursts |
@@ -109,6 +110,7 @@ python bench_cython.py
 ### Dependencies
 
 Declared in `pyproject.toml`: **pygame**, **numpy**, **pillow**, **trimesh**, **moderngl**.  
+**tomli** is added on Python 3.10.  
 Optional: **PySide6** (editor), **pytest** / **ruff** / **pytest-cov** (`[dev]`).  
 `requirements.txt` pins useful versions for local installs.
 
@@ -141,6 +143,7 @@ mygame/
   .venv/
   main.py
   settings.py
+  README.md
   AGENTS.md
   PYENGINE_API.md
   requirements.txt
@@ -294,10 +297,16 @@ Runnable demos in `examples/`:
 | `example_game.py` / `example_fps_camera.py` | Gameplay-style input |
 | `example_character.py` | First-person walk, crouch, push, pick up |
 | `example_shooter.py` | Hitscan / shotgun / rockets, health, recoil |
+| `example_weapon_shooter.py` | First-person shooter with 3D weapon viewmodels |
+| `example_lan_shooter.py` | LAN multiplayer shooter (host, join by IP or discover) |
+| `example_script.py` | `Script` lifecycle and collision callbacks |
+| `example_hierarchy.py` | Parent-child transforms |
 | `example_collision.py` / `example_collision_groups.py` | Physics & groups |
+| `example_rotational_physics.py` / `example_rotational_physics_2d.py` | Linear and angular collision response in 3D and 2D |
 | `example_shadows.py` / `example_materials.py` / `example_shaders.py` | Lighting & materials |
 | `example_multi_camera.py` | Minimap / multi-view |
-| `example_particles.py` | Particle system |
+| `example_many_objects.py` | Moving and rendering many objects |
+| `example_particles.py` / `example_particles_2d.py` | 3D and 2D particle systems |
 | `example_animation.py` | Animator state machine |
 | `example_skeletal_fps.py` | Skinned characters in a first-person range |
 | `example_html_ui.py` | Animated HTML/CSS HUD, stats screen and pause menu (markup in `examples/html_ui/`) |
@@ -305,6 +314,8 @@ Runnable demos in `examples/`:
 | `example_2d_game.py` / `example_2d_ui.py` / `example_2d_shaders.py` | 2D stack |
 | `example_audio.py` | Audio |
 | `example_scriptable_object.py` / `example_serialization.py` | Data & save/load |
+| `example_serializable.py` | Nested data with `@serializable` (console output) |
+| `example_resources.py` | Loading assets with `Resources` (console output) |
 | `example_scene_loading.py` | Scene files |
 
 ```bash
@@ -657,6 +668,26 @@ def armor(e):
 
 **Cleanup.** Bound methods of a component, object or scene are unsubscribed when that object is destroyed, the component is removed or `scene.unload()` is called. Pass `owner=self` for lambdas. Inside a script, `self.listen()` does this for you and `self.emit_event()` sends an event about the script's object. See [Cleanup](docs/gameplay-events.md#cleanup) and [Errors and debugging](docs/gameplay-events.md#errors-and-debugging).
 
+### LAN multiplayer
+
+`engine.network` provides local multiplayer on the Python standard library, with no extra dependency. It uses non-blocking UDP sockets that the game loop polls once per frame.
+
+```python
+from engine.network import NetworkClient, NetworkHost
+
+host = NetworkHost()
+host.start(port=7777, enable_discovery=True)
+
+client = NetworkClient()
+client.connect("192.168.1.10", 7777, player_name="Alice")
+
+# Once per frame in each game
+host.poll(dt)
+client.poll(dt)
+```
+
+`NetworkManager`, `NetworkIdentity` and `NetworkTransform` connect this to scene objects. `SnapshotInterpolator` smooths remote entities and `PredictionBuffer` supports client prediction. See `examples/example_lan_shooter.py`, which takes `--host`, `--join <ip>` or `--discover`.
+
 ### Primitives & color
 
 ```python
@@ -690,8 +721,8 @@ python -m pytest tests/ -q
   - They **skip** only if GL cannot open, or if you set `PYENGINE_SKIP_WINDOW_TESTS=1` (headless CI).
   - Set `PYENGINE_REQUIRE_WINDOW_TESTS=1` to fail instead of skip when GL cannot open. Linux CI uses this. macOS CI runs the window tests as an advisory step.
   - `tests/test_review_render.py` checks lights, shadows, colors and textures in rendered pictures.
-- `tests/test_examples_smoke.py` runs every example for 60 frames without rendering.
   - Other tests must not leave `SDL_VIDEODRIVER=dummy` set; the suite cleans that up before window tests.
+- `tests/test_examples_smoke.py` runs every example for 60 frames without rendering.
 
 ```bash
 # Window tests only
@@ -722,7 +753,7 @@ Full signatures are in the [API reference](docs/api-reference.md).
 | `Component` / `Script` | Attachable behaviour |
 | `Time` | `delta_time`, fixed step, hitch clamp |
 | `Tag` | Named tags for queries |
-| `Resources` | Mesh / texture loading |
+| `Resources` | Loads prefabs, ScriptableObjects, materials and scenes from the assets folder |
 | `actions` / `InputMap` | Named input actions and rebinding |
 | `events` / `EventBus` | Gameplay event bus |
 | `Prefab` | Reusable object templates |
@@ -748,6 +779,10 @@ Full signatures are in the [API reference](docs/api-reference.md).
 
 `AudioClip`, `AudioSource`, `AudioListener`.
 
+### Networking
+
+`NetworkHost`, `NetworkClient`, `NetworkManager`, `NetworkIdentity`, `NetworkTransform`, `LanDiscoveryClient`, `SnapshotInterpolator`, `PredictionBuffer` under `engine.network`.
+
 Version: `from engine import __version__` (also `engine.version`).
 
 ---
@@ -756,28 +791,40 @@ Version: `from engine import __version__` (also `engine.version`).
 
 ```
 engine/
-  version.py, log.py, window_base.py, cli.py, build.py
+  version.py, log.py, errors.py, window_base.py, cli.py, build.py
+  testing.py, apiref.py, agentdocs.py   # headless test runs, API reference, AGENTS.md for new projects
+  gl_context.py, gc_control.py          # OpenGL context setup, garbage collection policy
+  particle_pool.py, particle_curves.py  # shared particle storage and lifetime curves
   component.py, component_registry.py, gameobject.py, transform.py
   events.py, scene.py, resources.py, scriptable_object.py, drawing.py, audio.py
   d2/                 # Window2D, Scene2D, sprites, 2D physics
   d3/                 # Window3D, Scene3D, Object3D, lights, particles, 3D physics
+    render/           # renderer, mesh cache, shadow pass, sky, debug drawing
+    physics/          # colliders, rigidbodies, character controller, collision step
     shaders/          # default pipeline GLSL (.vert / .frag)
+    assets/           # bundled crosshairs and skinned characters
   rendering/          # shared RenderLayer, Viewport, ClearFlags
   physics/            # PhysicsWorld + shared solver constants
   animation/          # clips + Animator + skeletal animation
-  graphics/           # materials, shaders, shadows
+  graphics/           # materials, shaders, shadows, textures
+  network/            # LAN multiplayer: sessions, discovery, interpolation
   ui/                 # canvas widgets
     html/             # HTML/CSS UI, stat binding, CSS animations
   editor/             # PySide6 editor + mixins/ (play, inspector, prefab, …)
   input/              # Input, Keys, input actions, gamepads
   types/              # Vector2/3, Color, Quaternion
+  templates/          # files used by `pyengine startproject`
   cython/             # accelerated .pyx modules (generated .c gitignored)
 examples/             # demos
+  drone_arena/        # markup and test script for example_drone_arena.py
   html_ui/            # markup and styles for example_html_ui.py
   input_events/       # bindings and markup for example_input_events.py
 tests/                # pytest suite (+ optional window tests)
 example/              # sample assets (meshes, glTF)
+docs/                 # guides and API reference
+benchmarks/           # frame, update and particle benchmarks
 bench_cython.py
+AGENTS.md             # guide for coding agents
 pyproject.toml
 setup.py / setup_cython.py
 ```
@@ -800,11 +847,13 @@ Uses project `pyproject.toml` `[tool.pyengine.build]` when present. `.html` and 
 
 ```bash
 pip install -e ".[dev]"
-ruff check engine tests          # lint
+ruff check engine tests          # lint for likely bugs
 python -m pytest tests/ -q      # unit + window tests
 python -m pytest --cov=engine --cov-report=term-missing -q
 pyengine --version              # includes Cython acceleration status
 ```
+
+The ruff config checks for likely bugs, such as syntax errors and undefined names. It does not enforce style or import order.
 
 Generated Cython ``.c`` / ``.so`` / ``.pyd`` files are gitignored; ``pip install -e .``
 compiles from ``.pyx`` when a C compiler is available.
@@ -862,13 +911,15 @@ call `log_ignored("area: what failed")` from `engine.log` instead of
   `bench_frame.py` (draw submission), `bench_update.py` (scripts + transforms),
   `bench_particles.py` (particle simulate + pack, 2D and 3D),
   `verify_instancing.py` (checks the instanced path is pixel-identical to the
-  per-object path), `verify_particles.py` (checks the pooled particle system
-  reproduces the previous implementation), and `compare_baseline.sh`
-  (measures against git HEAD).
+  per-object path), `verify_particles.py` (checks that a fixed-seed run of the
+  pooled particle system still matches recorded reference values), and
+  `compare_baseline.sh` (compares frame times with git HEAD, or with the
+  previous commit when `engine/` has no local changes; pass another revision
+  as an argument).
 - **Shadows:** on by default (`window.shadows_enabled`, and `cast_shadows` per light). The default directional shadow map is 1024²; change it with `shadow_resolution` on the light. Directional shadows use soft 3×3 PCF with depth and normal bias (`shadow_bias`, `normal_bias`). Up to 4 lights cast shadows at once. All point light shadow faces share one texture atlas, so the renderer stays within the 16 texture units OpenGL 3.3 guarantees.
 - **Lights:** up to 4 `DirectionalLight3D` and 4 `PointLight3D` light a scene. Each directional light has its own shadow; ambient light comes from the first one. A directional light shines along its object's forward axis. Aim it with `light.direction = (0.4, -1.0, -0.3)` or `light.game_object.transform.look_at(target)`.
-- **Upgrade note:** earlier versions read the directional light's axis from the wrong side of the transform matrix, which flipped its pitch, and ignored `light.direction = ...` on attached lights. Lights that were rotated by hand to compensate now point the other way; negate their X rotation.
-- **Materials:** `LitMaterial` / `PBRMaterial` use GGX lighting with `metallic`, `roughness` and `ao`. `SpecularMaterial` is Blinn-Phong. Every built-in material takes a `color_map` (image path, PIL image or NumPy array) that is multiplied with `color`, e.g. `LitMaterial(color_map="assets/wood.png")`. Meshes without UVs, including the built-in primitives, get generated UVs.
+- **Upgrade note:** earlier versions read the directional light's axis from the wrong side of the transform matrix, which flipped its pitch (and its yaw, when the light was also rotated around Y), and ignored `light.direction = ...` on attached lights. Lights that were rotated by hand to compensate now point the wrong way. Re-aim them with `light.direction = (x, y, z)`. Negating the X rotation restores the old direction only when the Y and Z rotations are 0.
+- **Materials:** `LitMaterial` / `PBRMaterial` use GGX lighting with `metallic`, `roughness` and `ao`. `SpecularMaterial` is Blinn-Phong. Every built-in surface material (`Unlit`, `Lit`, `PBR`, `Specular`, `Emissive`, `Transparent`) takes a `color_map` (image path, PIL image or NumPy array) that is multiplied with `color`, e.g. `LitMaterial(color_map="assets/wood.png")`. `SkyboxMaterial` has no `color_map`; use its `texture_path` or face arguments. Meshes without UVs, including the built-in primitives, get generated UVs.
 - **Model textures:** glTF, GLB and OBJ models, and `SkinnedMesh3D` characters, render their base color textures directly. Models with several textures are packed into one atlas. The sampled colors remain available as `mesh.visual.vertex_colors`.
 - **Normal and MRA maps:** `normal_map` (with `normal_scale`) and `mra_map` (metal/rough/AO in R/G/B) take the same kinds of input as `color_map`.
 - **Fog** (default off): set `window.fog_enabled = True` and tune `fog_color`, `fog_density`, `fog_start`, `fog_end` and `fog_mode` (`0` exponential, `1` linear).

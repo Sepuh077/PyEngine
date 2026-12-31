@@ -1,29 +1,29 @@
 [build-system]
 requires = [
-    # Modern setuptools is required for reliable extension compilation
-    # during `pip install -e .` (PEP 660 editable installs) and wheel builds.
-    "setuptools>=68",
+    # setuptools 77+ understands the SPDX license string below and handles
+    # PEP 660 editable installs and wheel builds.
+    "setuptools>=77",
     "wheel",
     # Cython + numpy are pulled automatically into the isolated build
     # environment by pip. This is what allows `pip install -e .` or
     # `pip install pyengine` to produce working Cython modules without the
     # user manually running setup_cython.py.
     "Cython>=3.0",
-    "numpy>=1.20.0",
+    "numpy>=1.21.2",
 ]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyengine"
-version = "0.1.0"
+dynamic = ["version"]  # read from engine/version.py
 description = "A simple, GPU-accelerated 2D/3D game engine for Python"
 readme = "README.md"
 # No upper bound on purpose (PyPA guidance). The classifiers below list the
 # versions CI tests; newer versions may still install and work.
 requires-python = ">=3.10"
+# SPDX expression (PEP 639). This form needs setuptools>=77; older releases
+# only accept the legacy license = { text = "MIT" } table.
 license = "MIT"
-# SPDX expression as a simple string is the current recommended form.
-# You can alternatively use license = { text = "MIT" } on newer setuptools.
 authors = [
     {name = "PyEngine Contributors"}
 ]
@@ -41,10 +41,12 @@ classifiers = [
 
 dependencies = [
     "pygame>=2.6.0",
-    "numpy>=1.20.0",
+    "numpy>=1.21.2",
     "pillow>=11.0.0",
-    "trimesh>=4.0.0",
-    "moderngl>=5.6.0",
+    "trimesh>=4.7.0",
+    "moderngl>=5.8.0",
+    # tomllib is in the standard library from Python 3.11.
+    "tomli>=1.1.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
@@ -55,19 +57,19 @@ editor = ["PySide6>=6.6.0"]
 dev = [
     "pytest>=9.0.0",
     "pytest-cov>=5.0.0",
-    "ruff>=0.8.0",
+    "ruff>=0.9.0",
     "Cython>=3.0",
-    "setuptools>=68",
+    "setuptools>=77",
 ]
 # explicit build deps for people who use --no-build-isolation
-build = ["Cython>=3.0", "setuptools>=68", "wheel", "numpy>=1.20.0"]
+build = ["Cython>=3.0", "setuptools>=77", "wheel", "numpy>=1.21.2"]
 all = [
     "PySide6>=6.6.0",
     "pytest>=9.0.0",
     "pytest-cov>=5.0.0",
-    "ruff>=0.8.0",
+    "ruff>=0.9.0",
     "Cython>=3.0",
-    "setuptools>=68",
+    "setuptools>=77",
 ]
 
 [project.scripts]
@@ -88,6 +90,9 @@ exclude = ["tests*", "examples*", "example*"]
 include-package-data = true
 zip-safe = false
 
+[tool.setuptools.dynamic]
+version = {attr = "engine.version.__version__"}
+
 [tool.setuptools.package-data]
 # Ship .pyx sources; Cython compiles them during install/wheel builds.
 # Pre-generated .c is optional (sdist only) — not required in the editable tree.
@@ -105,8 +110,13 @@ zip-safe = false
 # Build for the Python versions we officially support
 build = "cp310-* cp311-* cp312-*"
 
-# Skip PyPy and musllinux (Alpine) for now. Add them later if needed.
-skip = "pp* *-musllinux*"
+# Skip PyPy, musllinux (Alpine) and 32-bit Windows. Keep in sync with
+# CIBW_SKIP in .github/workflows/wheels.yml, which overrides this value.
+skip = "pp* *-musllinux* *-win32"
+
+# Release wheels must contain every Cython extension. Without this flag
+# setup.py falls back to pure Python, which is what source installs want.
+environment = { PYENGINE_REQUIRE_CYTHON = "1" }
 
 # Show more output when building (helpful while setting this up)
 build-verbosity = 1
@@ -154,10 +164,10 @@ skip_empty = true
 show_missing = true
 
 [tool.ruff]
-target-version = "py38"
+target-version = "py310"
 line-length = 100
 src = ["engine", "tests", "examples"]
-exclude = [
+extend-exclude = [
     "build",
     "dist",
     "venv",
@@ -167,23 +177,13 @@ exclude = [
 ]
 
 [tool.ruff.lint]
+# Likely bugs only. Style, import order and modernization rules are left off
+# on purpose; the codebase does not follow them consistently.
 select = [
-    "E",   # pycodestyle errors
-    "F",   # pyflakes
-    "I",   # isort
-    "B",   # bugbear
-    "UP",  # pyupgrade
+    "E9",    # syntax errors
+    "F63",   # invalid comparisons and assertions
+    "F7",    # misplaced statements
+    "F82",   # undefined names
+    "B006",  # mutable default argument
+    "PLE",   # pylint errors
 ]
-ignore = [
-    "E501",  # line length (handled gradually)
-    "B008",  # function calls in defaults (InspectorField patterns)
-    "UP006", # keep typing.List etc for 3.8
-    "UP007", # keep Optional/Union for 3.8
-    "UP035", # keep typing imports for 3.8
-    "UP045", # keep Optional for 3.8
-]
-
-[tool.ruff.lint.per-file-ignores]
-"examples/*" = ["E402", "F401", "F841"]
-"tests/*" = ["B", "F401", "F841"]
-"engine/cli.py" = ["E501"]

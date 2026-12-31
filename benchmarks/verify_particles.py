@@ -1,8 +1,11 @@
-"""Check the pooled particle system reproduces the previous implementation.
+"""Check that the pooled particle system still produces known results.
 
-Runs a fixed-seed emitter for a number of frames and prints a digest of the
-render data.  Run it on this revision and on an older one; identical digests
-mean the NumPy pool simulates exactly what the per-object loop did.
+Runs a fixed-seed emitter and prints a digest of the render data. With the
+default 90 frames the digest is compared with recorded reference values, and
+the script exits with status 1 on a mismatch. With any other frame count it
+only prints the digest, which you can compare between two revisions.
+
+Update REFERENCE when particle behavior changes on purpose.
 
     python benchmarks/verify_particles.py [3d|2d] [FRAMES]
 """
@@ -21,6 +24,15 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import numpy as np
+
+REFERENCE_FRAMES = 90
+# (dimension, curves) -> (live particles, checksum)
+REFERENCE = {
+    ("3d", False): (64, 308.09619),
+    ("3d", True): (64, 282.00540),
+    ("2d", False): (64, 289.59311),
+    ("2d", True): (64, 263.50235),
+}
 
 
 def build(dim, curves):
@@ -65,7 +77,10 @@ def build(dim, curves):
 
 def main():
     dim = sys.argv[1] if len(sys.argv) > 1 else "3d"
-    frames = int(sys.argv[2]) if len(sys.argv) > 2 else 90
+    frames = int(sys.argv[2]) if len(sys.argv) > 2 else REFERENCE_FRAMES
+    if dim not in ("2d", "3d"):
+        sys.exit(f"Unknown dimension '{dim}'. Use 3d or 2d.")
+    failed = False
 
     for curves in (False, True):
         ps, tick = build(dim, curves)
@@ -80,7 +95,18 @@ def main():
         print(f"{dim} curves={int(curves)} rows={data.shape[0]:3d} "
               f"checksum={checksum:.5f} "
               f"first={np.round(data[0], 5).tolist() if data.size else []}")
+        if frames == REFERENCE_FRAMES:
+            rows, expected = REFERENCE[(dim, curves)]
+            if data.shape[0] != rows or not np.isclose(checksum, expected, rtol=1e-4):
+                failed = True
+                print(f"  mismatch: expected rows={rows} checksum={expected:.5f}")
+
+    if frames != REFERENCE_FRAMES:
+        print(f"No reference values for {frames} frames; digest printed only.")
+        return 0
+    print("FAIL" if failed else "PASS")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

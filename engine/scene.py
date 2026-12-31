@@ -732,8 +732,10 @@ class SceneManager:
             except Exception as e:
                 self._loading_error = e
                 if on_error:
+                    # Python unbinds `e` when the except block ends.
+                    error = e
                     with self._lock:
-                        self._pending_callbacks.append(lambda: on_error(e))
+                        self._pending_callbacks.append(lambda: on_error(error))
 
         self._current_load = threading.Thread(target=_load, daemon=True)
         self._current_load.start()

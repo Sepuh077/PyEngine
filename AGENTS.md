@@ -17,6 +17,7 @@ Guide for coding agents working in the PyEngine repository. PyEngine is a Python
 | `engine/input/` | Raw `Input`, `actions.py`, `presets.py`, gamepads |
 | `engine/ui/html/` | HTML/CSS UI and stats binding |
 | `engine/animation/` | Keyframe and skeletal animation |
+| `engine/network/` | LAN multiplayer |
 | `engine/editor/` | PySide6 editor |
 | `engine/cython/` | Optional compiled hot paths |
 | `engine/templates/` | Files used by `pyengine startproject` |
@@ -245,7 +246,7 @@ def test_state(self):
     return {"score": self.score, "enemies": len(self.enemies)}
 ```
 
-The report always includes errors, frame timing, object positions, player health and ammo, HTML UI stats and event counts. From Python:
+The report always includes errors, frame timing, object positions and event counts. `player` holds the position, health and ammo of the player when the scene has one, and `stats` holds HTML UI stats when they are used. From Python:
 
 ```python
 from engine.testing import GameHarness
@@ -257,11 +258,11 @@ with GameHarness(MyScene(), render=False) as game:
     assert game.state["score"] == 0
 ```
 
-`run_game(path, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.
+`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.
 
 ## Changing the engine
 
-- Run tests: `python -m pytest tests/ -q`. CI covers Python 3.10 to 3.12, with `PYENGINE_PURE_PYTHON=1` (no Cython) and `PYENGINE_SKIP_WINDOW_TESTS=1` (no OpenGL window). `PYENGINE_REQUIRE_WINDOW_TESTS=1` turns a missing OpenGL window into a failure. Linux CI sets `PYENGINE_REQUIRE_WINDOW_TESTS=1`, which fails instead of skipping when no window opens. Every `examples/example_*.py` is smoke-tested by `tests/test_examples_smoke.py`.
+- Run tests: `python -m pytest tests/ -q`. CI covers Python 3.10 to 3.12. Linux CI runs the suite with and without Cython (`PYENGINE_PURE_PYTHON=1` turns it off) and sets `PYENGINE_REQUIRE_WINDOW_TESTS=1`, which fails instead of skipping when no OpenGL window opens. `PYENGINE_SKIP_WINDOW_TESTS=1` skips window tests; Windows CI uses it. Every `examples/example_*.py` is smoke-tested by `tests/test_examples_smoke.py`.
 - Mark tests that need a real window with `@pytest.mark.window` and use the `window3d` fixture. Prefer `GameHarness(..., render=False)` for gameplay tests.
 - Keep Python 3.10 compatibility. Read and write text as UTF-8 and keep console output safe for Windows cp1252.
 - Hot paths in `window_base.py`, `gameobject.py` and physics have Cython equivalents. Keep behavior identical in both modes and avoid per-frame allocations.

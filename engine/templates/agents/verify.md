@@ -39,7 +39,7 @@ def test_state(self):
     return {"score": self.score, "enemies": len(self.enemies)}
 ```
 
-The report always includes errors, frame timing, object positions, player health and ammo, HTML UI stats and event counts. From Python:
+The report always includes errors, frame timing, object positions and event counts. `player` holds the position, health and ammo of the player when the scene has one, and `stats` holds HTML UI stats when they are used. From Python:
 
 ```python
 from engine.testing import GameHarness
@@ -51,4 +51,4 @@ with GameHarness(MyScene(), render=False) as game:
     assert game.state["score"] == 0
 ```
 
-`run_game(path, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.
+`run_game(target, frames=..., input=...)` returns the same report as the command. `is_testing()` tells game code that a test run is active.

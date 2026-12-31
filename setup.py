@@ -21,7 +21,8 @@ Build-time requirements (declared in pyproject.toml [build-system]):
   - Host system must have a C compiler + Python development headers
 
 If compilation cannot happen, the package falls back to pure Python
-(everything works, just slower).
+(everything works, just slower). Set PYENGINE_REQUIRE_CYTHON=1 to fail the
+build instead; the cibuildwheel config in pyproject.toml does this.
 """
 
 import os
@@ -35,6 +36,16 @@ from setuptools.command.build_ext import build_ext as _build_ext
 # Use forward-slash relative paths only. setuptools/distutils requires
 # paths relative to setup.py (never absolute) and prefers '/' even on Windows.
 CYTHON_DIR = Path("engine") / "cython"
+
+
+def _cython_required() -> bool:
+    """True when a build without every Cython extension must fail."""
+    return os.environ.get("PYENGINE_REQUIRE_CYTHON", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _fail_if_required(reason: str) -> None:
+    if _cython_required():
+        raise RuntimeError(f"[pyengine] PYENGINE_REQUIRE_CYTHON is set: {reason}")
 
 
 class OptionalBuildExt(_build_ext):
@@ -90,6 +101,7 @@ class OptionalBuildExt(_build_ext):
                 )
         self.extensions = successful
         if failed_names:
+            _fail_if_required(f"failed to build {', '.join(failed_names)}")
             print(
                 f"[pyengine] {len(failed_names)} extension(s) skipped "
                 f"({', '.join(failed_names)}).\n"
@@ -201,6 +213,7 @@ def get_extensions():
         if not modules:
             return []
     if not modules:
+        _fail_if_required(f"no Cython sources found under {CYTHON_DIR}/")
         print(
             f"[pyengine] No Cython sources found under {CYTHON_DIR}/ "
             "(expected *.pyx or pre-generated *.c).",
@@ -213,6 +226,7 @@ def get_extensions():
     # Fast path: skip compile attempts when Python development headers are missing.
     # OptionalBuildExt would also soft-fail, but this avoids minutes of noise.
     if not _python_headers_available():
+        _fail_if_required("Python.h not found")
         print(
             "[pyengine] Python.h not found — skipping native Cython build.\n"
             "          Install Python development headers, then re-run pip install -e .\n"
@@ -236,6 +250,7 @@ def get_extensions():
             # No Cython needed for this build (common for sdist installs)
             sources = [_rel(c_path)]
         else:
+            _fail_if_required(f"cannot build {mod_name} (no Cython and no .c file)")
             print(
                 f"Warning: Skipping {mod_name} (no .pyx or .c found).",
                 file=sys.stderr,
@@ -279,6 +294,8 @@ ext_modules = []
 try:
     ext_modules = get_extensions()
 except Exception as exc:
+    if _cython_required():
+        raise
     # Do not fail the entire installation if we cannot build the C extensions.
     # The engine will run in (slower) pure-Python mode.
     print(f"[pyengine] Warning: Could not build Cython extensions: {exc}")
